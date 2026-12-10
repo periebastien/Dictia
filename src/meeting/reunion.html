@@ -15,6 +15,7 @@
    LAYOUT PC : conversation 3/5 à gauche, assistant 2/5 à droite ; fenêtre étroite : l'une sous l'autre */
 :root{color-scheme:dark;--accent:#F59E0B;--me:#F59E0B;--them:#38BDF8;--bg:#1B1B21;--board:#141419;--panel:#24242B;--chip:#2E2E37;--text:#F2F2F5;--muted:#A1A1AA;--soft:#D4D4D8;--line:rgba(255,255,255,0.07);--red:#F87171;--green:#34D399;--violet:#7C83FF}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html,body{margin:0;height:100%}
 body{background:var(--bg);color:var(--text);font:15px/1.5 'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
 header{display:flex;align-items:center;gap:12px;padding:10px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
@@ -76,6 +77,36 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#2A2A33;border:1px solid var(--line);padding:8px 14px;border-radius:8px;font-size:13px;max-width:90vw}
 #toast.err{border-color:var(--red);color:#FECACA}
 .sample{font-size:12px;color:var(--muted)}
+.ctx{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--soft);background:var(--chip);border-radius:999px;padding:3px 4px 3px 12px;max-width:420px}
+.ctx b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ctx button{height:24px;padding:0 10px;font-size:12px;border-radius:999px}
+#prep{position:fixed;inset:0;background:rgba(10,10,14,.72);display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
+#prep[hidden]{display:none}
+.pp{width:min(760px,100%);max-height:calc(100vh - 32px);overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:22px 24px;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.pp h3{margin:0;font-size:19px;font-weight:600}
+.pp .sub{margin:-8px 0 0;color:var(--muted);font-size:13.5px}
+.pp h4{margin:4px 0 0;font-size:12px;font-weight:600;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;min-height:36px;align-items:center}
+.chip{display:flex;align-items:center;gap:8px;height:34px;padding:0 6px 0 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);font-size:14px}
+.chip small{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.chip.client{border-color:rgba(245,158,11,.5)}
+.chip button{height:24px;width:24px;padding:0;background:transparent;color:var(--muted);font-size:16px}
+.none{color:var(--muted);font-size:13.5px}
+.res{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.res button{display:flex;justify-content:space-between;align-items:center;gap:10px;border-radius:0;background:var(--panel);height:auto;padding:9px 12px;text-align:left;font-weight:400;border-bottom:1px solid var(--line)}
+.res button:last-child{border-bottom:0}
+.res button span:last-child{font-size:12px;color:var(--muted);white-space:nowrap}
+.sugg{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13.5px;color:var(--soft)}
+.sugg button{height:30px;font-size:13px;padding:0 12px;background:transparent;border:1px dashed rgba(245,158,11,.6);color:var(--text)}
+.read{display:flex;flex-direction:column;gap:2px;background:var(--panel);border-radius:10px;padding:8px 12px;font-size:14px}
+.read .grp{font-weight:600;font-size:13px;color:var(--soft);margin-top:6px}
+.read .grp:first-child{margin-top:0}
+.read label{display:flex;gap:10px;align-items:baseline;padding:3px 0;cursor:pointer}
+.read label i{font-style:normal;color:var(--muted);font-size:12.5px;margin-left:auto;white-space:nowrap}
+.read input{accent-color:var(--accent)}
+.later{font-size:12.5px;color:var(--muted)}
+.pp .foot{display:flex;gap:10px;justify-content:flex-end;align-items:center;flex-wrap:wrap}
+.pp .foot .grow{font-size:12.5px;color:var(--muted)}
 @media(max-width:820px){body{overflow:auto;height:auto}main{grid-template-columns:minmax(0,1fr)}.board{margin:12px 16px;height:60vh}.side{padding:0 16px 16px}}
 </style>
 </head>
@@ -86,6 +117,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
   <span class="dot" id="dot"></span>
   <span id="timer">00:00</span>
   <div class="src"><span id="src-me">Mon micro</span><span id="src-them">Son du PC</span></div>
+  <span class="ctx" id="ctx" hidden><span>Contexte :</span><b id="ctxtxt"></b><button id="ctxedit">Modifier</button></span>
   <span class="grow"></span>
   <span class="sample" id="sample" hidden>Conversation d'exemple</span>
   <button id="folder" title="Ouvrir le dossier des comptes rendus">Comptes rendus</button>
@@ -114,6 +146,21 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
     <div id="cards"></div>
   </aside>
 </main>
+<div id="prep" hidden role="dialog" aria-modal="true" aria-labelledby="pptitle">
+  <div class="pp">
+    <h3 id="pptitle">Préparer la réunion</h3>
+    <p class="sub">De quel client et de quel projet allez-vous parler ? L'assistant lira leurs fiches avant de commencer. Plusieurs choix possibles.</p>
+    <input class="field" id="find" autocomplete="off" placeholder="Nom du client, du projet ou d'un contact…" style="flex:none">
+    <div class="res" id="res" hidden></div>
+    <h4>Choisis</h4>
+    <div class="chips" id="chips"></div>
+    <div class="sugg" id="sugg" hidden></div>
+    <h4>Ce que l'assistant lira</h4>
+    <div class="read" id="read"></div>
+    <div class="later">Plus tard : les e-mails complets de Gmail et les Google Docs (connexion à votre compte Google).</div>
+    <div class="foot"><span class="grow" id="size"></span><button id="nocontext">Sans contexte</button><button class="primary" id="go">Démarrer</button></div>
+  </div>
+</div>
 <div id="toast" hidden></div>
 
 <script>
@@ -216,7 +263,7 @@ window.reunion = { receive(m) {
   }
 }};
 
-$('toggle').onclick = () => live ? send({cmd: running ? 'stop' : 'start'}) : demo();
+$('toggle').onclick = () => live ? send({cmd: running ? 'stop' : 'start'}) : (running ? setState({running:false}) : openPrep());
 $('help').onclick = () => send({cmd:'help'});
 document.querySelectorAll('[data-q]').forEach((b) => b.onclick = () => send({cmd:'quick', kind:b.dataset.q}));
 $('folder').onclick = () => send({cmd:'open_folder'});
@@ -248,7 +295,92 @@ function demo() {
   R({type:'card', id:'c4', kind:'oubli', at_ms:at(12.5), text:"Le menu du haut n'a pas eu de solution : à reprendre avant la fin de l'appel."});
   R({type:'card', id:'c5', kind:'aide', at_ms:at(13.8), text:"Menu du haut introuvable depuis le passage à un thème « bloc » :\n1. Apparence › Éditeur.\n2. Modèles › En-tête.\n3. Cliquer sur le bloc Navigation pour modifier les liens.\nAvec un thème classique, c'est Apparence › Menus."});
 }
-if (!live) demo();
+
+// ---- Préparer la réunion (maquette : clients et projets fictifs) ----
+const VAULT = {
+  clients:[
+    {id:'boulangerie-martin', nom:'Boulangerie Martin', contacts:['Claire Martin'], docs:['devis-boutique.md','cahier-des-charges.md'], msgs:4},
+    {id:'atelier-durand', nom:'Atelier Durand', contacts:['Paul Durand'], docs:['identifiants-hebergeur.md'], msgs:1},
+    {id:'cabinet-leroy', nom:'Cabinet Leroy Avocats', contacts:['Sophie Leroy','Marc Petit'], docs:['proposition.md'], msgs:2},
+    {id:'camping-les-pins', nom:'Camping Les Pins', contacts:['Julien Roux'], docs:[], msgs:0},
+  ],
+  projets:[
+    {id:'martin-site', nom:'Site vitrine', client:'boulangerie-martin'},
+    {id:'martin-boutique', nom:'Boutique en ligne', client:'boulangerie-martin'},
+    {id:'durand-maintenance', nom:'Maintenance WordPress', client:'atelier-durand'},
+    {id:'leroy-refonte', nom:'Refonte du site', client:'cabinet-leroy'},
+    {id:'pins-resa', nom:'Réservations en ligne', client:'camping-les-pins'},
+  ],
+};
+const picked = [];
+const cl = (id) => VAULT.clients.find((c) => c.id === id);
+const norm = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+function pick(kind, id) {
+  if (picked.some((p) => p.kind === kind && p.id === id)) return;
+  picked.push({kind, id});
+  if (kind === 'projet') { const c = VAULT.projets.find((p) => p.id === id).client; if (!picked.some((p) => p.kind === 'client' && p.id === c)) picked.push({kind:'client', id:c}); }
+  $('find').value = ''; renderPrep();
+}
+function renderPrep() {
+  const q = norm($('find').value.trim()), res = $('res');
+  res.innerHTML = '';
+  if (q) {
+    const rows = [];
+    VAULT.clients.forEach((c) => { if (norm(c.nom + ' ' + c.contacts.join(' ')).includes(q)) rows.push(['client', c.id, c.nom, 'Client' + (c.contacts.length ? ' · ' + c.contacts.join(', ') : '')]); });
+    VAULT.projets.forEach((p) => { if (norm(p.nom + ' ' + cl(p.client).nom).includes(q)) rows.push(['projet', p.id, p.nom, 'Projet · ' + cl(p.client).nom]); });
+    rows.slice(0, 6).forEach(([k, id, nom, info]) => { const b = document.createElement('button'); b.innerHTML = '<span></span><span></span>'; b.children[0].textContent = nom; b.children[1].textContent = info; b.onclick = () => pick(k, id); res.appendChild(b); });
+    if (!rows.length) res.innerHTML = '<div class="none" style="padding:9px 12px">Aucune fiche trouvée.</div>';
+  }
+  res.hidden = !q;
+  const chips = $('chips'); chips.innerHTML = '';
+  if (!picked.length) chips.innerHTML = '<span class="none">Aucun : l\'assistant ne connaîtra que la conversation.</span>';
+  picked.forEach((p, i) => {
+    const name = p.kind === 'client' ? cl(p.id).nom : VAULT.projets.find((x) => x.id === p.id).nom;
+    const el = document.createElement('span'); el.className = 'chip ' + p.kind;
+    el.innerHTML = '<small></small><span></span><button title="Retirer">×</button>';
+    el.children[0].textContent = p.kind === 'client' ? 'Client' : 'Projet'; el.children[1].textContent = name;
+    el.children[2].onclick = () => { picked.splice(i, 1); renderPrep(); };
+    chips.appendChild(el);
+  });
+  // Projets du ou des clients choisis, pas encore ajoutés.
+  const sugg = $('sugg'); sugg.innerHTML = '';
+  const extra = VAULT.projets.filter((p) => picked.some((x) => x.kind === 'client' && x.id === p.client) && !picked.some((x) => x.kind === 'projet' && x.id === p.id));
+  if (extra.length) { sugg.append('Ses projets :'); extra.forEach((p) => { const b = document.createElement('button'); b.textContent = '+ ' + p.nom; b.onclick = () => pick('projet', p.id); sugg.appendChild(b); }); }
+  sugg.hidden = !extra.length;
+  const read = $('read'); read.innerHTML = ''; let words = 0;
+  const row = (label, info, n) => { const l = document.createElement('label'); l.innerHTML = '<input type="checkbox" checked><span></span><i></i>'; l.children[1].textContent = label; l.children[2].textContent = info; read.appendChild(l); words += n; };
+  const grp = (t) => { const d = document.createElement('div'); d.className = 'grp'; d.textContent = t; read.appendChild(d); };
+  picked.filter((p) => p.kind === 'client').forEach((p) => {
+    const c = cl(p.id); grp(c.nom);
+    row('Fiche client et contacts', 'client.md', 600);
+    row('Journal des échanges', '20 dernières entrées', 4000);
+    if (c.msgs) row('Messages reçus (WhatsApp, e-mails)', c.msgs + ' ces 30 derniers jours', c.msgs * 300);
+    if (c.docs.length) row('Documents du dossier', c.docs.join(', '), c.docs.length * 1500);
+    VAULT.projets.filter((x) => x.client === p.id && picked.some((y) => y.kind === 'projet' && y.id === x.id)).forEach((x) => row('Projet « ' + x.nom + ' »', 'fiche + fiches liées', 2500));
+    row('Fiche de la société', 'societes/', 400);
+  });
+  if (!picked.length) read.innerHTML = '<span class="none">Rien pour l\'instant.</span>';
+  $('size').textContent = words ? '≈ ' + words.toLocaleString('fr-FR') + ' mots · lu une fois, puis gardé en mémoire par Claude' : '';
+  $('go').textContent = picked.length ? 'Démarrer' : 'Démarrer sans contexte';
+  $('nocontext').hidden = !picked.length;
+}
+function contextLabel() {
+  return picked.map((p) => p.kind === 'client' ? cl(p.id).nom : VAULT.projets.find((x) => x.id === p.id).nom).join(' · ');
+}
+function openPrep() { $('prep').hidden = false; renderPrep(); setTimeout(() => $('find').focus(), 0); }
+function closePrep(start) {
+  $('prep').hidden = true;
+  $('ctx').hidden = !picked.length; $('ctxtxt').textContent = contextLabel();
+  if (start && !running) demo();
+}
+$('find').oninput = renderPrep;
+$('find').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('res').querySelector('button')?.click(); } };
+$('go').onclick = () => closePrep(true);
+$('nocontext').onclick = () => { picked.length = 0; closePrep(true); };
+$('ctxedit').onclick = openPrep;
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('prep').hidden) closePrep(false); });
+if (!live) { pick('client','boulangerie-martin'); pick('projet','martin-boutique'); demo(); closePrep(false); openPrep(); }
+
 }
 </script>
 </body>
