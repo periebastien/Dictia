@@ -154,9 +154,18 @@ impl Meeting {
     pub fn help(&self) {
         let inner = Arc::clone(&self.inner);
         self.inner.rt.spawn(async move {
-            inner
-                .answer("aide", HELP.to_owned(), Effort::Fast)
-                .await;
+            inner.answer("aide", HELP.to_owned(), Effort::Fast).await;
+        });
+    }
+
+    /// Bouton rapide (questions, rattraper, résumé, actions).
+    pub fn quick(&self, kind: &str) {
+        let Some((card, request)) = super::quick_request(kind) else {
+            return;
+        };
+        let inner = Arc::clone(&self.inner);
+        self.inner.rt.spawn(async move {
+            inner.answer(card, request.to_owned(), Effort::Fast).await;
         });
     }
 
@@ -333,7 +342,11 @@ impl Inner {
             }
             Err(e) => {
                 log::warn!("réunion : {kind} : {e:#}");
-                (self.emit)(card(Some(format!("Réponse impossible : {e:#}")), None, false));
+                (self.emit)(card(
+                    Some(format!("Réponse impossible : {e:#}")),
+                    None,
+                    false,
+                ));
                 None
             }
         }
@@ -360,7 +373,13 @@ impl Inner {
             .unwrap_or_default();
         let name: String = title
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let path = folder.join(format!("{name}.md"));
         let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, text));

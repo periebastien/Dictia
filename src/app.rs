@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ use crate::controller::{Controller, Event, Shared, SharedRef, Status};
 use crate::history::{self, Entry, Problem, HISTORY_FILE, MAX_ENTRIES};
 use crate::hotkey::{self, Action, Registration};
 use crate::inject;
+use crate::meeting::host::{MeetingHost, Request as MeetingRequest};
 use crate::metrics::{self, METRICS_FILE};
 use crate::overlay::{self, Animation};
 use crate::platform::{self, HostWindow, OverlayWindow, UiRequest};
@@ -34,7 +36,9 @@ use crate::transcription::standard::StandardBackend;
 use crate::transcription::Backend;
 use crate::transform;
 use crate::transform::Transformer;
-use crate::tray::{Tray, TrayState, MENU_MODE_PREFIX, MENU_OPEN_CONFIG, MENU_OPEN_UI, MENU_QUIT};
+use crate::tray::{
+    Tray, TrayState, MENU_MEETING, MENU_MODE_PREFIX, MENU_OPEN_CONFIG, MENU_OPEN_UI, MENU_QUIT,
+};
 use crate::ui::window::UiWindow;
 use crate::ui::{self, Command, Message, SettingsView, Tab};
 use crate::vocab::{self, Vocab, VOCAB_FILE};
@@ -93,7 +97,9 @@ pub fn run() -> Result<()> {
     let (commands_tx, commands_rx) = std_mpsc::channel();
 
     let tray = Tray::new(&hotkey::describe(&config.hotkey))?;
+    let meeting_requested = Arc::new(AtomicBool::new(false));
     {
+        let meeting_flag = Arc::clone(&meeting_requested);
         let dir = dir.clone();
         let main_thread = status.main_thread;
         let menu_commands = commands_tx.clone();
@@ -105,6 +111,9 @@ pub fn run() -> Result<()> {
                         value: mode.to_owned(),
                     },
                 });
+                platform::post_wake(main_thread);
+            } else if event.id == MENU_MEETING {
+                meeting_flag.store(true, Ordering::SeqCst);
                 platform::post_wake(main_thread);
             } else if event.id == MENU_QUIT {
                 platform::post_quit(main_thread);
@@ -160,6 +169,8 @@ pub fn run() -> Result<()> {
     let mic_control = controller.clone();
     runtime.spawn(controller.run(actions_rx));
 
+    let dir_for_meeting = dir.clone();
+    let status_thread = status.main_thread;
     let mut app = MainLoop {
         indicator: Indicator::new(config.indicator.enabled),
         history: history::load(&dir.join(HISTORY_FILE)),
@@ -182,6 +193,8 @@ pub fn run() -> Result<()> {
         events_tx: app_events,
         transform_models: HashMap::new(),
         compact: false,
+        meeting: MeetingHost::new(dir_for_meeting, status_thread, runtime.handle().clone()),
+        meeting_requested,
     };
     app.sync_tray_modes();
     platform::watch_foreground();
@@ -255,6 +268,10 @@ struct MainLoop {
     transform_models: HashMap<&'static str, Vec<String>>,
     /// Fenêtre réduite en barre.
     compact: bool,
+    /// Mode Réunion (fenêtre, captures, réunion en cours).
+    meeting: MeetingHost,
+    /// « Mode Réunion… » choisi dans le menu de l'icône.
+    meeting_requested: Arc<AtomicBool>,
 }
 
 impl MainLoop {
@@ -319,6 +336,21 @@ impl MainLoop {
 
         while let Ok(command) = self.commands_rx.try_recv() {
             self.handle(command);
+        }
+
+        if self.meeting_requested.swap(false, Ordering::SeqCst) {
+            self.meeting.open();
+        }
+        for request in self.meeting.tick(&self.shared) {
+            match request {
+                MeetingRequest::SaveClaudeKey(key) => {
+                    let result = self
+                        .apply_change(&Change::ClaudeKey { value: key })
+                        .map_err(|e| format!("{e:#}"));
+                    self.meeting.key_saved(&self.shared, result);
+                }
+                MeetingRequest::OpenFolder(folder) => open_folder(&folder),
+            }
         }
     }
 

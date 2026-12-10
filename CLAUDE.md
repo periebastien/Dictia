@@ -160,11 +160,15 @@ Pistes notées, non planifiées.
     temps réel, même IA de transformation, même fenêtre WebView2. Rien ne
     tourne tant que la réunion n'est pas lancée : la dictée reste aussi
     légère. Ouverture par le menu de l'icône (« Mode Réunion… »).
-  - *Tableau* (fenêtre redimensionnable `src/meeting/reunion.html`) : à
-    gauche la conversation à la craie sur un tableau noir (« Moi » en jaune,
-    « Autres » en bleu, heure de chaque phrase, phrase en cours en gris) ;
-    à droite l'assistant : bouton « Aide-moi » (aussi Ctrl+Alt+A), champ
-    « Demander… », puis les cartes de l'IA, la plus récente en haut.
+  - *Tableau* (fenêtre redimensionnable `src/meeting/reunion.html`, pensée
+    pour le PC, couleurs et police de Dictia, texte en grand) : à gauche la
+    conversation (« Moi » en orange, « Autres » en bleu, heure de chaque
+    phrase, phrase en cours en gris) ; à droite l'assistant : bouton
+    « Aide-moi » (aussi Ctrl+Alt+A dans la fenêtre), 4 boutons rapides
+    inspirés de Fireflies Live Assist (Questions à poser, Rattraper la
+    dernière minute, Résumé jusqu'ici, Actions à faire), champ
+    « Demander… » (équivalent d'AskFred), puis les cartes de l'IA, la plus
+    récente en haut.
   - *Contexte de l'IA* : jamais une phrase isolée. Chaque analyse reçoit toute
     la conversation (qui parle, heure). Réunion longue : résumé du début
     (mis à jour toutes les 10 min environ) + les 10 dernières minutes mot à
@@ -187,10 +191,11 @@ Pistes notées, non planifiées.
     des phrases entières. Fin de phrase après ~0,7 s de silence (ou 15 s de
     parole continue). Conseil : un casque, sinon le micro reprend la voix
     des autres.
-  - *IA d'analyse* : API de discussion classique (pas besoin de l'API vocale),
-    via l'IA de transformation existante : `gpt-5.4-mini` (OpenAI) ou
-    `mistral-medium-latest` (Mistral) pour le direct ; modèle plus fort
-    possible pour le compte rendu final.
+  - *IA d'analyse* : Claude (`claude-opus-5-5`, API Messages d'Anthropic,
+    réflexion `low` pour le direct, `medium` pour le compte rendu, repli
+    serveur automatique si Claude décline). Clé dans `[reunion]` de
+    `config.toml` (saisie possible dans la fenêtre Réunion) ou variable
+    `ANTHROPIC_API_KEY`. Sans clé Claude : l'IA de transformation de Dictia.
   - *Lien avec le coffre* (dépôt GitHub `periebastien/coffre`, synchronisé
     sur le PC par le module Obsidian Git) : Dictia lit la copie locale du
     dossier, en lecture seule (rapide, sans réseau). Organisation du coffre :

@@ -15,10 +15,8 @@ use crate::transform::Transformer;
 
 pub const CLAUDE_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const CLAUDE_VERSION: &str = "2026-10-21";
-pub const CLAUDE_MODEL: &str = "claude-opus-5-5";
 /// Repli automatique sur un autre modèle si Claude décline une demande.
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-pub const KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
 /// Profondeur de réflexion demandée à Claude.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,11 +244,15 @@ mod tests {
             None
         );
         assert_eq!(claude_delta(r#"{"type":"ping"}"#).unwrap(), None);
-        assert!(claude_delta(r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#)
-            .unwrap_err()
-            .to_string()
-            .contains("Overloaded"));
-        assert!(claude_delta(r#"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#).is_err());
+        assert!(claude_delta(
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("Overloaded"));
+        assert!(
+            claude_delta(r#"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#).is_err()
+        );
         assert_eq!(
             claude_delta(r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#).unwrap(),
             None

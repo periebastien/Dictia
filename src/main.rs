@@ -19,6 +19,7 @@ mod history;
 mod hotkey;
 mod inject;
 mod live_typing;
+mod meeting;
 mod metrics;
 mod overlay;
 mod platform;

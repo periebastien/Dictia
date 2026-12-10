@@ -74,6 +74,10 @@ pub enum Change {
         provider: String,
         value: String,
     },
+    /// Clé API Claude du mode Réunion.
+    ClaudeKey {
+        value: String,
+    },
     ProviderModel {
         provider: String,
         value: String,
@@ -202,6 +206,9 @@ pub fn apply_config_change(text: &str, current: &Config, change: &Change) -> Res
         Change::ProviderKey { provider, value: v } => {
             let section = provider_section(parse_provider(provider)?);
             table(&mut doc, section)["api_key"] = value(v.trim());
+        }
+        Change::ClaudeKey { value: v } => {
+            table(&mut doc, "reunion")["anthropic_api_key"] = value(v.trim());
         }
         Change::ProviderModel { provider, value: v } => {
             let v = v.trim();

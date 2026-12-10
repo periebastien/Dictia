@@ -178,8 +178,8 @@ impl Assembly {
         let quiet = self
             .last_delta
             .is_some_and(|t| t.elapsed() >= MISTRAL_SETTLE);
-        let long = self.text.chars().count() > 400
-            && self.text.trim_end().ends_with(['.', '?', '!']);
+        let long =
+            self.text.chars().count() > 400 && self.text.trim_end().ends_with(['.', '?', '!']);
         if self.text.trim().is_empty() || !(force || quiet || long) {
             return None;
         }
@@ -247,7 +247,7 @@ pub async fn run_source(
                 Err(e) => {
                     failures += 1;
                     log::warn!("réunion : connexion au service vocal : {e:#}");
-                    if failures == 1 || failures % 10 == 0 {
+                    if failures == 1 || failures.is_multiple_of(10) {
                         emit(LiveEvent::Problem(format!(
                             "Transcription en direct indisponible ({e:#}) : nouvel essai…"
                         )));
@@ -366,8 +366,11 @@ mod tests {
     fn openai_items_become_lines() {
         let mut a = Assembly::default();
         let d = Dialect::OpenAi;
-        a.handle(d, &json!({"type":"input_audio_buffer.committed","item_id":"1"}))
-            .unwrap();
+        a.handle(
+            d,
+            &json!({"type":"input_audio_buffer.committed","item_id":"1"}),
+        )
+        .unwrap();
         a.handle(d, &json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"1","delta":"Bon"}))
             .unwrap();
         a.handle(d, &json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"2","delta":"Oui"}))
@@ -382,8 +385,11 @@ mod tests {
             .handle(d, &json!({"type":"error","error":{"message":"Invalid"}}))
             .is_err());
         assert_eq!(
-            a.handle(d, &json!({"type":"error","error":{"message":"buffer too small"}}))
-                .unwrap(),
+            a.handle(
+                d,
+                &json!({"type":"error","error":{"message":"buffer too small"}})
+            )
+            .unwrap(),
             None
         );
     }
@@ -392,8 +398,11 @@ mod tests {
     fn mistral_text_settles_after_a_pause() {
         let mut a = Assembly::default();
         let d = Dialect::Mistral;
-        a.handle(d, &json!({"type":"transcription.text.delta","text":"Bonjour à "}))
-            .unwrap();
+        a.handle(
+            d,
+            &json!({"type":"transcription.text.delta","text":"Bonjour à "}),
+        )
+        .unwrap();
         a.handle(d, &json!({"type":"transcription.text.delta","text":"tous"}))
             .unwrap();
         assert_eq!(a.partial(), "Bonjour à tous");

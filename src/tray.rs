@@ -114,7 +114,9 @@ fn in_microphone(x: f32, y: f32) -> bool {
 }
 
 #[cfg(windows)]
-pub use self::win::{Tray, MENU_MODE_PREFIX, MENU_OPEN_CONFIG, MENU_OPEN_UI, MENU_QUIT};
+pub use self::win::{
+    Tray, MENU_MEETING, MENU_MODE_PREFIX, MENU_OPEN_CONFIG, MENU_OPEN_UI, MENU_QUIT,
+};
 
 #[cfg(windows)]
 mod win {
@@ -127,6 +129,7 @@ mod win {
 
     pub const MENU_OPEN_UI: &str = "open-ui";
     pub const MENU_OPEN_CONFIG: &str = "open-config";
+    pub const MENU_MEETING: &str = "meeting";
     pub const MENU_QUIT: &str = "quit";
     /// Préfixe des choix de mode : `mode:traduire:en`…
     pub const MENU_MODE_PREFIX: &str = "mode:";
@@ -159,11 +162,13 @@ mod win {
                 None,
             );
             let quit = MenuItem::with_id(MENU_QUIT, "Quitter", true, None);
+            let meeting = MenuItem::with_id(MENU_MEETING, "Mode Réunion…", true, None);
             let mode_menu = Submenu::new("Mode", true);
             menu.append_items(&[
                 &title,
                 &PredefinedMenuItem::separator(),
                 &open_ui,
+                &meeting,
                 &PredefinedMenuItem::separator(),
                 &mode_menu,
                 &PredefinedMenuItem::separator(),

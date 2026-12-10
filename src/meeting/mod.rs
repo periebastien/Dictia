@@ -9,6 +9,8 @@
 pub mod ai;
 #[cfg(windows)]
 pub mod capture;
+#[cfg(windows)]
+pub mod host;
 pub mod live;
 pub mod session;
 #[cfg(windows)]
@@ -120,9 +122,17 @@ pub enum PageCmd {
     Start,
     Stop,
     Help,
-    Ask { text: String },
+    Ask {
+        text: String,
+    },
+    /// Bouton rapide : `questions`, `rattraper`, `resume`, `actions`.
+    Quick {
+        kind: String,
+    },
     OpenFolder,
-    SetKey { key: String },
+    SetKey {
+        key: String,
+    },
 }
 
 impl PageCmd {
@@ -346,6 +356,35 @@ factuel et concis, avec ces sections : ## Résumé (5 lignes au plus), ## Décis
 ## Actions (qui, quoi, quand), ## Questions en suspens. Écris « Aucune » pour une section \
 vide.";
 
+/// Bouton rapide : type de carte et demande ; `None` si inconnu.
+pub fn quick_request(kind: &str) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        "questions" => (
+            "questions",
+            "Propose 3 à 5 questions de relance pertinentes que je peux poser maintenant à mes \
+             interlocuteurs, pour faire avancer la discussion. Une par ligne, numérotées, \
+             formulées prêtes à dire.",
+        ),
+        "rattraper" => (
+            "rattraper",
+            "Je n'ai pas suivi la dernière minute environ (regarde les heures). Résume-la en \
+             3 à 5 lignes : qui a dit quoi, et ce qu'on attend de moi maintenant.",
+        ),
+        "resume" => (
+            "synthese",
+            "Résume la réunion jusqu'ici en 5 à 8 lignes : sujets abordés, positions de chacun, \
+             décisions prises et points en suspens.",
+        ),
+        "actions" => (
+            "actions",
+            "Liste les actions convenues jusqu'ici, une par ligne : qui, quoi, pour quand. \
+             Ajoute à la fin les actions probables mais non dites, marquées « (à confirmer) ». \
+             S'il n'y en a aucune, dis-le en une ligne.",
+        ),
+        _ => return None,
+    })
+}
+
 /// Consigne complète : tranches de la conversation, puis la demande.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prompt {
@@ -490,6 +529,11 @@ mod tests {
             "cmd:'open_folder'",
             "cmd:'set_key'",
             "cmd:'ready'",
+            "cmd:'quick'",
+            "data-q=\"questions\"",
+            "data-q=\"rattraper\"",
+            "data-q=\"resume\"",
+            "data-q=\"actions\"",
             "'stop' : 'start'",
         ] {
             assert!(HTML.contains(needle), "{needle}");
@@ -563,6 +607,23 @@ mod tests {
         out.clear();
         gate.finish(&mut out);
         assert_eq!(out, vec![GateOut::End]);
+    }
+
+    #[test]
+    fn quick_buttons_have_requests() {
+        for kind in ["questions", "rattraper", "resume", "actions"] {
+            let (card, request) = quick_request(kind).unwrap();
+            assert!(HTML.contains(&format!("{card}:'")), "{card}");
+            assert!(!request.is_empty());
+        }
+        assert_eq!(quick_request("resume").unwrap().0, "synthese");
+        assert!(quick_request("x").is_none());
+        assert_eq!(
+            PageCmd::parse(r#"{"cmd":"quick","kind":"actions"}"#),
+            Some(PageCmd::Quick {
+                kind: "actions".into()
+            })
+        );
     }
 
     #[test]

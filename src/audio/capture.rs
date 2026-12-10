@@ -175,7 +175,7 @@ impl Drop for Microphone {
 /// Vrai si l'erreur arrête le flux. Un tampon débordé (machine chargée),
 /// un changement de micro par défaut suivi automatiquement ou une priorité
 /// temps réel refusée laissent le micro enregistrer.
-fn is_fatal(kind: cpal::ErrorKind) -> bool {
+pub(crate) fn is_fatal(kind: cpal::ErrorKind) -> bool {
     !matches!(
         kind,
         cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
@@ -199,7 +199,7 @@ pub fn input_devices() -> Vec<String> {
 }
 
 /// Micro demandé, ou celui de Windows s'il est vide ou débranché.
-fn find_device(host: &cpal::Host, name: &str) -> Result<cpal::Device> {
+pub(crate) fn find_device(host: &cpal::Host, name: &str) -> Result<cpal::Device> {
     if !name.is_empty() {
         let found = host.input_devices().ok().and_then(|mut devices| {
             devices.find(|d| d.description().is_ok_and(|desc| desc.name() == name))

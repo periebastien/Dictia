@@ -144,6 +144,13 @@ style = "professionnel"
 #   name = "E-mail client"
 #   text = "Rédige un e-mail poli et concis, avec vouvoiement."
 custom = ""
+
+[reunion]
+# Mode Réunion : IA de réflexion (Claude, d'Anthropic). Clé API Claude ;
+# laissez vide pour utiliser la variable d'environnement ANTHROPIC_API_KEY.
+# Sans clé Claude, l'IA de transformation ci-dessus est utilisée.
+anthropic_api_key = ""
+model = "claude-opus-5-5"
 "##;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -157,7 +164,50 @@ pub struct Config {
     pub inject: InjectConfig,
     pub indicator: IndicatorConfig,
     pub ui: UiConfig,
+    pub reunion: ReunionConfig,
     pub transform: TransformConfig,
+}
+
+/// Mode Réunion.
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReunionConfig {
+    pub anthropic_api_key: String,
+    pub model: String,
+}
+
+impl Default for ReunionConfig {
+    fn default() -> Self {
+        Self {
+            anthropic_api_key: String::new(),
+            model: "claude-opus-5-5".into(),
+        }
+    }
+}
+
+impl fmt::Debug for ReunionConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReunionConfig")
+            .field("anthropic_api_key", &"<masquée>")
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+impl ReunionConfig {
+    /// Clé Claude : celle du fichier, sinon la variable d'environnement.
+    pub fn claude_key(&self, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+        Some(self.anthropic_api_key.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .or_else(|| env("ANTHROPIC_API_KEY"))
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty())
+    }
+
+    pub fn model(&self) -> String {
+        let m = self.model.trim();
+        if m.is_empty() { "claude-opus-5-5" } else { m }.to_owned()
+    }
 }
 
 /// Transformation du texte dicté par une IA (traduction, réécriture…).
@@ -393,6 +443,7 @@ impl Default for Config {
             indicator: IndicatorConfig::default(),
             ui: UiConfig::default(),
             transform: TransformConfig::default(),
+            reunion: ReunionConfig::default(),
         }
     }
 }
