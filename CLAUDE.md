@@ -136,3 +136,31 @@ Pistes notées, non planifiées.
   bouton à utiliser ». Suit le mode choisi (Brut, Traduire, Réécrire…) comme
   le raccourci principal. Limites : pas dans les fenêtres administrateur si
   Dictia ne l'est pas ; certains jeux bloquent ce hook.
+- **Mode Réunion (PC, idée en développement)** : Dictia enregistre une
+  réunion WhatsApp ou Google Meet tenue sur le PC, affiche un tableau en
+  direct (qui dit quoi) et l'analyse au fil de l'eau. Google Meet résume
+  déjà, mais les participants l'ont rarement ; WhatsApp est le cas principal.
+  - *Deux sources audio* : le micro (= « Moi ») et le son du PC (capture
+    WASAPI en boucle, `src/platform/windows.rs`) = « les autres ». Marche
+    quelle que soit l'application d'appel.
+  - *Direct* : moteur Realtime existant (OpenAI ou Mistral, au choix dans les
+    réglages), une session par source. Le texte va dans le tableau, jamais au
+    curseur. Sessions longues : reconnexion automatique sans perte.
+  - *Qui parle parmi les autres* : les API temps réel ne séparent pas les
+    voix. Toutes les 1 à 2 minutes, le dernier extrait est renvoyé à un
+    modèle avec séparation des voix (`gpt-4o-transcribe-diarize` chez OpenAI,
+    Voxtral Mini Transcribe 2 chez Mistral) qui remplace « Autre » par
+    « Personne A, B… » ; noms modifiables d'un clic.
+  - *Tableau* (fenêtre Dictia, WebView2) : à gauche la transcription
+    horodatée par personne ; à droite l'analyse, mise à jour toutes les 30 à
+    60 s par l'IA de transformation : résumé en cours, idées en plus,
+    questions à poser, points oubliés, décisions et actions.
+  - *Fin de réunion* : compte rendu (résumé, décisions, actions par
+    personne) et transcription complète enregistrés en Markdown dans
+    `%APPDATA%\Dictia\reunions\`.
+  - *Coût indicatif* : environ 0,35 € par heure pour le direct, plus la
+    séparation des voix et l'analyse (quelques centimes).
+  - *Vigilance* : prévenir les participants de l'enregistrement ; le contenu
+    part chez le fournisseur d'IA choisi.
+  - *Étapes* : 1) tableau + deux sources + direct ; 2) analyse en continu ;
+    3) séparation des voix ; 4) compte rendu final.
