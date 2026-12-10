@@ -157,7 +157,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
     <div class="sugg" id="sugg" hidden></div>
     <h4>Ce que l'assistant lira</h4>
     <div class="read" id="read"></div>
-    <div class="later">Plus tard : les e-mails complets de Gmail et les Google Docs (connexion à votre compte Google).</div>
+    <div class="later">Coffre lu depuis GitHub, tableaux de corrections lus dans Google Sheets (connexion Google une seule fois, en lecture seule). Plus tard : e-mails Gmail complets et Google Docs.</div>
     <div class="foot"><span class="grow" id="size"></span><button id="nocontext">Sans contexte</button><button class="primary" id="go">Démarrer</button></div>
   </div>
 </div>
@@ -299,8 +299,8 @@ function demo() {
 // ---- Préparer la réunion (maquette : clients et projets fictifs) ----
 const VAULT = {
   clients:[
-    {id:'boulangerie-martin', nom:'Boulangerie Martin', contacts:['Claire Martin'], docs:['devis-boutique.md','cahier-des-charges.md'], msgs:4},
-    {id:'atelier-durand', nom:'Atelier Durand', contacts:['Paul Durand'], docs:['identifiants-hebergeur.md'], msgs:1},
+    {id:'boulangerie-martin', nom:'Boulangerie Martin', contacts:['Claire Martin'], docs:['devis-boutique.md','cahier-des-charges.md'], msgs:4, sheet:14},
+    {id:'atelier-durand', nom:'Atelier Durand', contacts:['Paul Durand'], docs:['identifiants-hebergeur.md'], msgs:1, sheet:6},
     {id:'cabinet-leroy', nom:'Cabinet Leroy Avocats', contacts:['Sophie Leroy','Marc Petit'], docs:['proposition.md'], msgs:2},
     {id:'camping-les-pins', nom:'Camping Les Pins', contacts:['Julien Roux'], docs:[], msgs:0},
   ],
@@ -355,6 +355,7 @@ function renderPrep() {
     row('Fiche client et contacts', 'client.md', 600);
     row('Journal des échanges', '20 dernières entrées', 4000);
     if (c.msgs) row('Messages reçus (WhatsApp, e-mails)', c.msgs + ' ces 30 derniers jours', c.msgs * 300);
+    if (c.sheet) row('Tableau des corrections (Google Sheets)', c.sheet + ' demandes en cours + changements récents', c.sheet * 120);
     if (c.docs.length) row('Documents du dossier', c.docs.join(', '), c.docs.length * 1500);
     VAULT.projets.filter((x) => x.client === p.id && picked.some((y) => y.kind === 'projet' && y.id === x.id)).forEach((x) => row('Projet « ' + x.nom + ' »', 'fiche + fiches liées', 2500));
     row('Fiche de la société', 'societes/', 400);
