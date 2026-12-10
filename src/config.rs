@@ -151,6 +151,20 @@ custom = ""
 # Sans clé Claude, l'IA de transformation ci-dessus est utilisée.
 anthropic_api_key = ""
 model = "claude-opus-5-5"
+# Coffre Obsidian (fiches clients et projets) lu en lecture seule pour
+# préparer l'assistant. Dépôt GitHub « proprietaire/depot » et clé GitHub
+# en lecture seule (ou variable GITHUB_TOKEN) ; ou bien un dossier local.
+coffre = ""
+coffre_dossier = ""
+github_token = ""
+# Dossiers du coffre jamais lus.
+coffre_exclus = ["commercial", "compta"]
+# Tableaux Google Sheets des projets : identifiants d'une application Google
+# de type « Application de bureau ». Le jeton est enregistré par Dictia
+# après la connexion (bouton dans la fenêtre Réunion).
+google_client_id = ""
+google_client_secret = ""
+google_refresh_token = ""
 "##;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -174,6 +188,13 @@ pub struct Config {
 pub struct ReunionConfig {
     pub anthropic_api_key: String,
     pub model: String,
+    pub coffre: String,
+    pub coffre_dossier: String,
+    pub github_token: String,
+    pub coffre_exclus: Vec<String>,
+    pub google_client_id: String,
+    pub google_client_secret: String,
+    pub google_refresh_token: String,
 }
 
 impl Default for ReunionConfig {
@@ -181,6 +202,13 @@ impl Default for ReunionConfig {
         Self {
             anthropic_api_key: String::new(),
             model: "claude-opus-5-5".into(),
+            coffre: String::new(),
+            coffre_dossier: String::new(),
+            github_token: String::new(),
+            coffre_exclus: vec!["commercial".into(), "compta".into()],
+            google_client_id: String::new(),
+            google_client_secret: String::new(),
+            google_refresh_token: String::new(),
         }
     }
 }
@@ -190,6 +218,13 @@ impl fmt::Debug for ReunionConfig {
         f.debug_struct("ReunionConfig")
             .field("anthropic_api_key", &"<masquée>")
             .field("model", &self.model)
+            .field("coffre", &self.coffre)
+            .field("coffre_dossier", &self.coffre_dossier)
+            .field("github_token", &"<masquée>")
+            .field("coffre_exclus", &self.coffre_exclus)
+            .field("google_client_id", &self.google_client_id)
+            .field("google_client_secret", &"<masquée>")
+            .field("google_refresh_token", &"<masquée>")
             .finish()
     }
 }
@@ -202,6 +237,36 @@ impl ReunionConfig {
             .or_else(|| env("ANTHROPIC_API_KEY"))
             .map(|k| k.trim().to_owned())
             .filter(|k| !k.is_empty())
+    }
+
+    /// Clé GitHub : celle du fichier, sinon la variable d'environnement.
+    pub fn github_token(&self, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+        Some(self.github_token.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .or_else(|| env("GITHUB_TOKEN"))
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty())
+    }
+
+    /// Dossiers exclus, `commercial` et `compta` toujours compris.
+    pub fn excluded(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .coffre_exclus
+            .iter()
+            .map(|e| e.trim().trim_matches('/').to_owned())
+            .filter(|e| !e.is_empty())
+            .collect();
+        for always in ["commercial", "compta"] {
+            if !out.iter().any(|e| e.eq_ignore_ascii_case(always)) {
+                out.push(always.into());
+            }
+        }
+        out
+    }
+
+    /// Application Google configurée.
+    pub fn google_ready(&self) -> bool {
+        !self.google_client_id.trim().is_empty() && !self.google_client_secret.trim().is_empty()
     }
 
     pub fn model(&self) -> String {

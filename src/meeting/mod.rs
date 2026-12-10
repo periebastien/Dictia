@@ -12,7 +12,9 @@ pub mod capture;
 #[cfg(windows)]
 pub mod host;
 pub mod live;
+pub mod remote;
 pub mod session;
+pub mod vault;
 #[cfg(windows)]
 pub mod window;
 
@@ -96,6 +98,18 @@ pub enum PageMsg {
         text: String,
     },
     Clear,
+    /// Clients et projets du coffre, et état des connexions.
+    Catalog {
+        data: serde_json::Value,
+    },
+    /// Pièces que l'IA lira pour le choix en cours.
+    Preview {
+        data: serde_json::Value,
+    },
+    /// Clients et projets de la réunion (en-tête de la fenêtre).
+    Context {
+        label: String,
+    },
 }
 
 impl PageMsg {
@@ -119,7 +133,44 @@ impl PageMsg {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum PageCmd {
     Ready,
-    Start,
+    /// Démarre la réunion avec les clients et projets choisis (pièces
+    /// décochées dans `skip`).
+    Start {
+        #[serde(default)]
+        clients: Vec<String>,
+        #[serde(default)]
+        projets: Vec<String>,
+        #[serde(default)]
+        skip: Vec<String>,
+    },
+    /// Change le dossier de la réunion en cours.
+    SetContext {
+        #[serde(default)]
+        clients: Vec<String>,
+        #[serde(default)]
+        projets: Vec<String>,
+        #[serde(default)]
+        skip: Vec<String>,
+    },
+    /// Ouverture du panneau « Préparer la réunion ».
+    Prepare,
+    /// Aperçu des pièces pour un choix.
+    Preview {
+        #[serde(default)]
+        clients: Vec<String>,
+        #[serde(default)]
+        projets: Vec<String>,
+    },
+    /// Réglage du coffre ou de Google (voir `settings::REUNION_FIELDS`).
+    SetReunion {
+        field: String,
+        value: String,
+    },
+    GoogleLogin,
+    /// Ouvre une page d'aide connue (`github_token`, `google_console`…).
+    Link {
+        name: String,
+    },
     Stop,
     Help,
     Ask {
@@ -356,6 +407,101 @@ factuel et concis, avec ces sections : ## Résumé (5 lignes au plus), ## Décis
 ## Actions (qui, quoi, quand), ## Questions en suspens. Écris « Aucune » pour une section \
 vide.";
 
+/// Sections ajoutées au compte rendu quand la réunion a un dossier (fiches
+/// du coffre, tableaux) : de quoi mettre à jour les tableaux et le coffre.
+pub const SUMMARY_WITH_FILES: &str = "Ajoute ensuite ces sections, en t'appuyant sur le \
+dossier de la réunion :\n\
+## Nouvelles demandes : pour chaque tableau Google Sheets concerné, un sous-titre « ### » \
+avec le titre exact du tableau, puis un tableau Markdown qui reprend exactement ses colonnes, \
+dans le même ordre. Une ligne par demande nouvelle, ou par changement d'une demande existante \
+(cite alors son N° dans la colonne qui décrit le constat). Laisse vides le N° et les colonnes \
+que la réunion ne permet pas de remplir ; statut : « À faire ». Les demandes qui ne relèvent \
+d'aucun tableau vont sous « ### Hors tableau » (colonnes : Projet | Demande | Détail).\n\
+## À noter dans le journal : pour chaque client, « ### » et son identifiant (slug), puis \
+une entrée au format de son journal : « ## {date} · Réunion — sujet » suivie de 1 à 3 \
+puces condensées (la décision plutôt que le verbatim).\n\
+## Fiches projet à mettre à jour : pour chaque projet, ce qui change dans « État au », \
+« Ce qui reste à faire » et « Décisions prises ».\n\
+## Informations utiles : ce qui a été appris (contexte, contraintes, chiffres) sans être \
+une demande.\n\
+Écris « Aucune » pour une section vide. Ne recopie pas le dossier : seulement ce que la \
+réunion apporte.";
+
+/// Demande de compte rendu ; `date` au format AAAA-MM-JJ.
+pub fn summary_request(with_files: bool, date: &str) -> String {
+    if with_files {
+        format!("{SUMMARY}\n{}", SUMMARY_WITH_FILES.replace("{date}", date))
+    } else {
+        SUMMARY.to_owned()
+    }
+}
+
+/// Consigne fixe, suivie du dossier de la réunion s'il y en a un.
+pub fn system_prompt(files: &str) -> String {
+    if files.trim().is_empty() {
+        SYSTEM.to_owned()
+    } else {
+        format!(
+            "{SYSTEM}\n\nDossier de la réunion (fiches du coffre de l'utilisateur et tableaux \
+             de suivi, en lecture seule). Sers-t'en pour relier ce qui se dit aux demandes, \
+             décisions et échanges passés, et signale les écarts.\n{files}"
+        )
+    }
+}
+
+/// Clients et projets de la réunion.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Brief {
+    pub clients: Vec<String>,
+    pub projets: Vec<String>,
+    /// Noms lisibles, pour l'en-tête de la fenêtre et du compte rendu.
+    pub label: String,
+}
+
+/// Lignes des tableaux de « ## Nouvelles demandes », séparées par des
+/// tabulations : un copier-coller les répartit dans les colonnes de Google
+/// Sheets.
+pub fn paste_blocks(summary: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    let mut title = String::new();
+    let mut rows: Vec<String> = Vec::new();
+    let flush = |title: &str, rows: &mut Vec<String>, out: &mut String| {
+        // La première ligne est l'en-tête du tableau.
+        if rows.len() > 1 {
+            out.push_str(&format!(
+                "### {}\n\n```text\n{}\n```\n\n",
+                if title.is_empty() { "Tableau" } else { title },
+                rows[1..].join("\n")
+            ));
+        }
+        rows.clear();
+    };
+    for line in summary.lines() {
+        let t = line.trim();
+        if let Some(h) = t.strip_prefix("## ") {
+            flush(&title, &mut rows, &mut out);
+            inside = h.trim().to_lowercase().starts_with("nouvelles demandes");
+            title.clear();
+        } else if let Some(h) = t.strip_prefix("### ") {
+            flush(&title, &mut rows, &mut out);
+            title = h.trim().to_owned();
+        } else if inside && t.starts_with('|') {
+            let inner = t.strip_prefix('|').unwrap_or(t);
+            let inner = inner.strip_suffix('|').unwrap_or(inner);
+            let cells: Vec<&str> = inner.split('|').map(str::trim).collect();
+            let separator = cells
+                .iter()
+                .all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':')));
+            if !separator {
+                rows.push(cells.join("\t"));
+            }
+        }
+    }
+    flush(&title, &mut rows, &mut out);
+    out
+}
+
 /// Bouton rapide : type de carte et demande ; `None` si inconnu.
 pub fn quick_request(kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match kind {
@@ -461,10 +607,29 @@ impl LineSplitter {
     }
 }
 
-/// Fichier Markdown d'une réunion terminée.
-pub fn report(title: &str, summary: &str, transcript: &Transcript) -> String {
+/// Fichier Markdown d'une réunion terminée. `title` : « AAAA-MM-JJ HHhMM ».
+pub fn report(title: &str, brief: &Brief, summary: &str, transcript: &Transcript) -> String {
+    let list = |v: &[String]| format!("[{}]", v.join(", "));
+    let date = title.get(..10).unwrap_or(title);
+    let heading = if brief.label.is_empty() {
+        format!("Réunion du {title}")
+    } else {
+        format!("Réunion du {title} : {}", brief.label)
+    };
+    let paste = paste_blocks(summary);
+    let paste = if paste.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\n## À coller dans Google Sheets\n\nCopiez les lignes d'un bloc, puis collez-les \
+             sous la dernière ligne du tableau : chaque valeur va dans sa colonne.\n\n{}",
+            paste.trim_end()
+        )
+    };
     format!(
-        "# Réunion du {title}\n\n{}\n\n## Transcription\n\n{}",
+        "---\ntype: reunion\ndate: {date}\nclients: {}\nprojets: {}\n---\n\n# {heading}\n\n{}{paste}\n\n## Transcription\n\n{}",
+        list(&brief.clients),
+        list(&brief.projets),
         summary.trim(),
         transcript.markdown()
     )
@@ -499,7 +664,29 @@ mod tests {
 
     #[test]
     fn parses_page_commands() {
-        assert_eq!(PageCmd::parse(r#"{"cmd":"start"}"#), Some(PageCmd::Start));
+        assert_eq!(
+            PageCmd::parse(r#"{"cmd":"start"}"#),
+            Some(PageCmd::Start {
+                clients: vec![],
+                projets: vec![],
+                skip: vec![]
+            })
+        );
+        assert_eq!(
+            PageCmd::parse(r#"{"cmd":"start","clients":["a"],"projets":["p"],"skip":["x"]}"#),
+            Some(PageCmd::Start {
+                clients: vec!["a".into()],
+                projets: vec!["p".into()],
+                skip: vec!["x".into()]
+            })
+        );
+        assert_eq!(
+            PageCmd::parse(r#"{"cmd":"set_reunion","field":"coffre","value":"a/b"}"#),
+            Some(PageCmd::SetReunion {
+                field: "coffre".into(),
+                value: "a/b".into()
+            })
+        );
         assert_eq!(
             PageCmd::parse(r#"{"cmd":"ask","text":"prix ?"}"#),
             Some(PageCmd::Ask {
@@ -534,10 +721,44 @@ mod tests {
             "data-q=\"rattraper\"",
             "data-q=\"resume\"",
             "data-q=\"actions\"",
-            "'stop' : 'start'",
+            "case 'catalog'",
+            "case 'preview'",
+            "case 'context'",
+            "cmd:'prepare'",
+            "cmd:'preview'",
+            "'set_context' : 'start'",
+            "cmd:'set_reunion'",
+            "cmd:'google_login'",
+            "cmd:'link'",
+            "cmd:'stop'",
         ] {
             assert!(HTML.contains(needle), "{needle}");
         }
+    }
+
+    #[test]
+    fn report_has_paste_blocks_and_header() {
+        let summary = "## Résumé\nOK\n## Nouvelles demandes\n### Boutique : corrections\n\
+                       | N° | Demande | Statut |\n|---|---|---|\n|  | Logo plus grand | À faire |\n\
+                       ### Hors tableau\nAucune\n## À noter dans le journal\n| x | y |\n";
+        let paste = paste_blocks(summary);
+        assert_eq!(
+            paste,
+            "### Boutique : corrections\n\n```text\n\tLogo plus grand\tÀ faire\n```\n\n"
+        );
+        let brief = Brief {
+            clients: vec!["boulangerie".into()],
+            projets: vec!["boutique".into()],
+            label: "Boulangerie Martin · Boutique".into(),
+        };
+        let r = report("2026-12-11 09h30", &brief, summary, &Transcript::new(0));
+        assert!(r.starts_with("---\ntype: reunion\ndate: 2026-12-11\nclients: [boulangerie]"));
+        assert!(r.contains("# Réunion du 2026-12-11 09h30 : Boulangerie Martin · Boutique"));
+        assert!(r.contains("## À coller dans Google Sheets"));
+        assert!(summary_request(true, "2026-12-11").contains("## 2026-12-11 · Réunion"));
+        assert_eq!(summary_request(false, "x"), SUMMARY);
+        assert_eq!(system_prompt(" "), SYSTEM);
+        assert!(system_prompt("<piece>").ends_with("<piece>"));
     }
 
     #[test]

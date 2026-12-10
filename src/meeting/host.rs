@@ -2,20 +2,22 @@
 //! cours, pilotés par la boucle principale de Dictia.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::ai::{Assistant, Claude};
 use super::capture::{Capture, Input};
+use super::remote::{self, GoogleApp};
 use super::session::{Connected, Emit, Meeting, SourceSpec};
+use super::vault::{self, Source, Vault};
 use super::window::MeetingWindow;
-use super::{PageCmd, PageMsg, Who, FOLDER};
-use crate::config::{self, Provider};
+use super::{Brief, PageCmd, PageMsg, Who, FOLDER};
+use crate::config::{self, Provider, ReunionConfig};
 use crate::controller::SharedRef;
 use crate::platform;
 use crate::transcription::realtime::{self, RealtimeConfig};
@@ -24,7 +26,58 @@ use crate::transcription::realtime::{self, RealtimeConfig};
 pub enum Request {
     /// Enregistrer la clé Claude dans `config.toml`.
     SaveClaudeKey(String),
+    /// Enregistrer un réglage de `[reunion]` (coffre, GitHub, Google).
+    SaveReunion {
+        field: String,
+        value: String,
+    },
     OpenFolder(PathBuf),
+}
+
+/// Copie locale du coffre téléchargée depuis GitHub, dans `%APPDATA%\Dictia\`.
+const VAULT_CACHE: &str = "coffre";
+/// Le coffre est remis à jour à l'ouverture du panneau après ce délai.
+const VAULT_REFRESH: Duration = Duration::from_secs(600);
+
+/// Réglages modifiables depuis la fenêtre Réunion.
+const PAGE_FIELDS: &[&str] = &[
+    "coffre",
+    "coffre_dossier",
+    "github_token",
+    "google_client_id",
+    "google_client_secret",
+];
+
+/// Pages d'aide ouvertes depuis la fenêtre.
+fn help_url(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "github_token" => "https://github.com/settings/personal-access-tokens/new",
+        "google_console" => "https://console.cloud.google.com/apis/credentials",
+        "google_sheets_api" => {
+            "https://console.cloud.google.com/apis/library/sheets.googleapis.com"
+        }
+        "google_consent" => "https://console.cloud.google.com/auth/audience",
+        _ => return None,
+    })
+}
+
+/// Ouvre une adresse dans le navigateur par défaut.
+fn open_url(url: &str) {
+    if let Err(e) = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+    {
+        log::warn!("ouverture du navigateur impossible : {e}");
+    }
+}
+
+/// État du coffre, partagé avec sa mise à jour en arrière-plan.
+#[derive(Default)]
+struct VaultState {
+    vault: Option<Arc<Vault>>,
+    status: String,
+    syncing: bool,
+    last: Option<Instant>,
 }
 
 struct Active {
@@ -46,6 +99,14 @@ pub struct MeetingHost {
     connected: Connected,
     /// L'état affiché doit être renvoyé à la page.
     dirty: Arc<AtomicBool>,
+    vault: Arc<Mutex<VaultState>>,
+    /// La liste des clients et projets doit être renvoyée à la page.
+    catalog_dirty: Arc<AtomicBool>,
+    /// Demandes venues des tâches en arrière-plan (connexion Google).
+    pending: Arc<Mutex<Vec<Request>>>,
+    /// Numéro du dossier de réunion en cours (un changement annule la
+    /// lecture des tableaux du précédent).
+    context_gen: Arc<AtomicU64>,
 }
 
 impl MeetingHost {
@@ -72,6 +133,10 @@ impl MeetingHost {
             finishing: Arc::default(),
             connected: Arc::default(),
             dirty: Arc::default(),
+            vault: Arc::default(),
+            catalog_dirty: Arc::default(),
+            pending: Arc::default(),
+            context_gen: Arc::default(),
         }
     }
 
@@ -120,7 +185,11 @@ impl MeetingHost {
 
     /// Appelé à chaque tour de la boucle principale.
     pub fn tick(&mut self, shared: &SharedRef) -> Vec<Request> {
-        let mut requests = Vec::new();
+        let mut requests: Vec<Request> = self
+            .pending
+            .lock()
+            .map(|mut p| std::mem::take(&mut *p))
+            .unwrap_or_default();
         if platform::take_meeting_close() {
             if self.active.is_some() {
                 self.stop();
@@ -133,12 +202,51 @@ impl MeetingHost {
         if self.dirty.swap(false, Ordering::SeqCst) {
             self.send(&self.state(shared));
         }
+        if self.catalog_dirty.swap(false, Ordering::SeqCst) {
+            self.send(&self.catalog(shared));
+        }
         while let Ok(command) = self.cmd_rx.try_recv() {
             match command {
-                PageCmd::Ready => self.send(&self.state(shared)),
-                PageCmd::Start => {
+                PageCmd::Ready => {
+                    self.send(&self.state(shared));
+                    self.sync_vault(shared, false);
+                    self.send(&self.catalog(shared));
+                }
+                PageCmd::Start {
+                    clients,
+                    projets,
+                    skip,
+                } => {
                     if self.active.is_none() && !self.finishing.load(Ordering::SeqCst) {
                         self.start(shared);
+                        if self.active.is_some() {
+                            self.apply_context(shared, &clients, &projets, &skip);
+                        }
+                    }
+                }
+                PageCmd::SetContext {
+                    clients,
+                    projets,
+                    skip,
+                } => {
+                    if self.active.is_some() {
+                        self.apply_context(shared, &clients, &projets, &skip);
+                    }
+                }
+                PageCmd::Prepare => {
+                    self.sync_vault(shared, false);
+                    self.send(&self.catalog(shared));
+                }
+                PageCmd::Preview { clients, projets } => self.preview(&clients, &projets),
+                PageCmd::SetReunion { field, value } => {
+                    if PAGE_FIELDS.contains(&field.as_str()) {
+                        requests.push(Request::SaveReunion { field, value });
+                    }
+                }
+                PageCmd::GoogleLogin => self.google_login(shared),
+                PageCmd::Link { name } => {
+                    if let Some(url) = help_url(&name) {
+                        open_url(url);
                     }
                 }
                 PageCmd::Stop => self.stop(),
@@ -167,6 +275,362 @@ impl MeetingHost {
             }
             Err(e) => self.send(&PageMsg::error(format!("Clé non enregistrée : {e}"))),
         }
+    }
+
+    /// Après l'enregistrement d'un réglage du coffre ou de Google.
+    pub fn reunion_saved(&self, shared: &SharedRef, field: &str, result: Result<(), String>) {
+        if let Err(e) = result {
+            self.send(&PageMsg::error(format!("Réglage non enregistré : {e}")));
+            return;
+        }
+        let text = match field {
+            "google_refresh_token" => "Dictia est connecté à Google : les tableaux seront lus.",
+            "google_client_id" | "google_client_secret" => "Identifiants Google enregistrés.",
+            _ => "Réglage du coffre enregistré.",
+        };
+        self.send(&PageMsg::toast(text));
+        if matches!(field, "coffre" | "coffre_dossier" | "github_token") {
+            self.sync_vault(shared, true);
+        }
+        self.send(&self.catalog(shared));
+    }
+
+    /// Liste des clients et projets, et état des connexions, pour la page.
+    fn catalog(&self, shared: &SharedRef) -> PageMsg {
+        let reunion = shared.read().expect("réglages").config.reunion.clone();
+        let state = self.vault.lock();
+        let (vault, status, syncing) = state
+            .as_ref()
+            .map(|s| (s.vault.clone(), s.status.clone(), s.syncing))
+            .unwrap_or_default();
+        let mut data = vault.as_ref().map_or_else(
+            || serde_json::json!({ "clients": [], "projets": [] }),
+            |v| v.catalog(),
+        );
+        let google = if !reunion.google_ready() {
+            "setup"
+        } else if reunion.google_refresh_token.trim().is_empty() {
+            "login"
+        } else {
+            "ok"
+        };
+        data["status"] = status.into();
+        data["syncing"] = syncing.into();
+        data["ready"] = vault.is_some().into();
+        data["repo"] = reunion.coffre.trim().into();
+        data["folder"] = reunion.coffre_dossier.trim().into();
+        data["has_token"] = reunion.github_token(config::process_env).is_some().into();
+        data["google"] = google.into();
+        data["running"] = self.active.is_some().into();
+        PageMsg::Catalog { data }
+    }
+
+    /// Met à jour la copie du coffre (GitHub) et relit ses fiches, en
+    /// arrière-plan. Sans `force`, seulement si la dernière lecture date.
+    fn sync_vault(&self, shared: &SharedRef, force: bool) {
+        let reunion: ReunionConfig = shared.read().expect("réglages").config.reunion.clone();
+        {
+            let Ok(mut state) = self.vault.lock() else {
+                return;
+            };
+            if state.syncing
+                || (!force
+                    && state.vault.is_some()
+                    && state.last.is_some_and(|t| t.elapsed() < VAULT_REFRESH))
+            {
+                return;
+            }
+            state.syncing = true;
+            state.status = "Lecture du coffre…".into();
+        }
+        let folder = reunion.coffre_dossier.trim().to_owned();
+        let repo = reunion.coffre.trim().to_owned();
+        let token = reunion.github_token(config::process_env);
+        let excluded = reunion.excluded();
+        let cache = self.dir.join(VAULT_CACHE);
+        let state = Arc::clone(&self.vault);
+        let catalog_dirty = Arc::clone(&self.catalog_dirty);
+        let main_thread = self.main_thread;
+        self.rt.spawn(async move {
+            let (root, mut status) = if !folder.is_empty() {
+                (Some(PathBuf::from(&folder)), String::new())
+            } else if repo.is_empty() || token.is_none() {
+                (None, "Coffre non configuré.".to_owned())
+            } else {
+                let result = match remote::http() {
+                    Ok(client) => {
+                        remote::sync_github(
+                            &client,
+                            &repo,
+                            token.as_deref().unwrap_or_default(),
+                            &cache,
+                            &excluded,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+                match result {
+                    Ok(remote::Sync::Updated(n)) => {
+                        log::info!("coffre mis à jour depuis GitHub ({n} fiches)");
+                        (Some(cache.clone()), String::new())
+                    }
+                    Ok(remote::Sync::Unchanged) => (Some(cache.clone()), String::new()),
+                    Err(e) => {
+                        log::warn!("coffre : {e:#}");
+                        let old = cache.join("clients").is_dir().then(|| cache.clone());
+                        let status = if old.is_some() {
+                            format!("Mise à jour impossible ({e:#}) : copie précédente utilisée.")
+                        } else {
+                            format!("Coffre indisponible : {e:#}")
+                        };
+                        (old, status)
+                    }
+                }
+            };
+            let vault = root.and_then(|root| {
+                match tokio::task::block_in_place(|| Vault::load(&root, &excluded)) {
+                    Ok(v) => Some(Arc::new(v)),
+                    Err(e) => {
+                        status = format!("Coffre illisible : {e:#}");
+                        None
+                    }
+                }
+            });
+            if let Ok(mut s) = state.lock() {
+                if let Some(v) = &vault {
+                    log::info!(
+                        "coffre : {} clients, {} projets",
+                        v.clients.len(),
+                        v.projects.len()
+                    );
+                }
+                if vault.is_some() || s.vault.is_none() {
+                    s.vault = vault;
+                }
+                s.status = status;
+                s.syncing = false;
+                s.last = Some(Instant::now());
+            }
+            catalog_dirty.store(true, Ordering::SeqCst);
+            platform::post_wake(main_thread);
+        });
+    }
+
+    fn current_vault(&self) -> Option<Arc<Vault>> {
+        self.vault.lock().ok().and_then(|s| s.vault.clone())
+    }
+
+    /// Aperçu des pièces que l'IA lira.
+    fn preview(&self, clients: &[String], projets: &[String]) {
+        let Some(vault) = self.current_vault() else {
+            return;
+        };
+        let mut total = 0;
+        let groups: Vec<serde_json::Value> = vault
+            .plan(clients, projets)
+            .iter()
+            .map(|g| {
+                let items: Vec<serde_json::Value> = g
+                    .items
+                    .iter()
+                    .map(|item| {
+                        let sheet = matches!(item.source, Source::Sheet(_));
+                        let words = if sheet {
+                            0
+                        } else {
+                            vault::words(&vault::read_item(&vault.root, item))
+                        };
+                        total += words;
+                        serde_json::json!({
+                            "id": item.id,
+                            "label": item.label,
+                            "info": item.info,
+                            "words": words,
+                            "sheet": sheet,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "title": g.title, "items": items })
+            })
+            .collect();
+        self.send(&PageMsg::Preview {
+            data: serde_json::json!({ "groups": groups, "words": total }),
+        });
+    }
+
+    /// Prépare le dossier de la réunion : fiches tout de suite, tableaux
+    /// Google lus en arrière-plan puis ajoutés.
+    fn apply_context(
+        &self,
+        shared: &SharedRef,
+        clients: &[String],
+        projets: &[String],
+        skip: &[String],
+    ) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        let generation = self.context_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let vault = self.current_vault();
+        let mut names = Vec::new();
+        let mut parts = Vec::new();
+        let mut sheets = Vec::new();
+        if let Some(vault) = &vault {
+            names.extend(
+                clients
+                    .iter()
+                    .filter_map(|c| vault.client(c))
+                    .map(|c| c.nom.clone()),
+            );
+            names.extend(
+                projets
+                    .iter()
+                    .filter_map(|p| vault.project(p))
+                    .map(|p| p.nom.clone()),
+            );
+            for group in vault.plan(clients, projets) {
+                for item in group.items.iter().filter(|i| !skip.contains(&i.id)) {
+                    match &item.source {
+                        Source::Sheet(url) => sheets.push((group.title.clone(), url.clone())),
+                        _ => parts.push((
+                            format!("{} : {} ({})", group.title, item.label, item.info),
+                            vault::read_item(&vault.root, item),
+                        )),
+                    }
+                }
+            }
+        } else if !clients.is_empty() || !projets.is_empty() {
+            self.send(&PageMsg::error(
+                "Le coffre n'est pas encore lu : la réunion démarre sans dossier.",
+            ));
+        }
+        let files = vault::render(&parts);
+        log::info!(
+            "réunion : dossier de {} pièce(s), {} caractères, {} tableau(x)",
+            parts.len(),
+            files.chars().count(),
+            sheets.len()
+        );
+        let label = names.join(" · ");
+        active.meeting.set_brief(Brief {
+            clients: clients.to_vec(),
+            projets: projets.to_vec(),
+            label: label.clone(),
+        });
+        let context = active.meeting.context();
+        if let Ok(mut c) = context.lock() {
+            c.clone_from(&files);
+        }
+        self.send(&PageMsg::Context { label });
+        if sheets.is_empty() {
+            return;
+        }
+        let reunion = shared.read().expect("réglages").config.reunion.clone();
+        let refresh = reunion.google_refresh_token.trim().to_owned();
+        if !reunion.google_ready() || refresh.is_empty() {
+            self.send(&PageMsg::toast(
+                "Tableaux Google non lus : connectez Google dans « Préparer la réunion ».",
+            ));
+            return;
+        }
+        let app = GoogleApp {
+            client_id: reunion.google_client_id.trim().to_owned(),
+            client_secret: reunion.google_client_secret.trim().to_owned(),
+        };
+        let emit = Arc::clone(&self.emit);
+        let current = Arc::clone(&self.context_gen);
+        self.rt.spawn(async move {
+            emit(PageMsg::Busy {
+                text: "Lecture des tableaux…".into(),
+            });
+            let result = async {
+                let client = remote::http()?;
+                let token = remote::access_token(&client, &app, &refresh).await?;
+                let mut texts = Vec::new();
+                for (group, url) in &sheets {
+                    let Some(id) = remote::sheet_id(url) else {
+                        continue;
+                    };
+                    match remote::read_sheet(&client, &token, &id).await {
+                        Ok(sheet) => texts.push((
+                            format!("{group} : tableau « {} »", sheet.title),
+                            remote::summarize(&sheet),
+                        )),
+                        Err(e) => {
+                            log::warn!("tableau {id} : {e:#}");
+                            emit(PageMsg::error(format!("Tableau de {group} : {e:#}")));
+                        }
+                    }
+                }
+                anyhow::Ok(texts)
+            }
+            .await;
+            emit(PageMsg::Busy {
+                text: String::new(),
+            });
+            match result {
+                Ok(texts) if !texts.is_empty() => {
+                    if current.load(Ordering::SeqCst) == generation {
+                        if let Ok(mut c) = context.lock() {
+                            c.push_str(&vault::render(&texts));
+                        }
+                        emit(PageMsg::toast(format!(
+                            "{} tableau(x) Google lu(s) : l'assistant en tient compte.",
+                            texts.len()
+                        )));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    log::warn!("tableaux : {e:#}");
+                    emit(PageMsg::error(format!("Tableaux non lus : {e:#}")));
+                }
+            }
+        });
+    }
+
+    /// Connexion à Google dans le navigateur ; le jeton est enregistré au
+    /// retour.
+    fn google_login(&self, shared: &SharedRef) {
+        let reunion = shared.read().expect("réglages").config.reunion.clone();
+        if !reunion.google_ready() {
+            self.send(&PageMsg::error(
+                "Renseignez d'abord l'identifiant et le code secret de votre application Google.",
+            ));
+            return;
+        }
+        let app = GoogleApp {
+            client_id: reunion.google_client_id.trim().to_owned(),
+            client_secret: reunion.google_client_secret.trim().to_owned(),
+        };
+        let emit = Arc::clone(&self.emit);
+        let pending = Arc::clone(&self.pending);
+        let main_thread = self.main_thread;
+        self.send(&PageMsg::toast(
+            "Connexion à Google dans votre navigateur… (lecture seule des tableaux)",
+        ));
+        self.rt.spawn(async move {
+            let result = match remote::http() {
+                Ok(client) => remote::authorize(&client, &app, open_url).await,
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(token) => {
+                    if let Ok(mut p) = pending.lock() {
+                        p.push(Request::SaveReunion {
+                            field: "google_refresh_token".into(),
+                            value: token,
+                        });
+                    }
+                    platform::post_wake(main_thread);
+                }
+                Err(e) => {
+                    log::warn!("connexion Google : {e:#}");
+                    emit(PageMsg::error(format!("Connexion Google : {e:#}")));
+                }
+            }
+        });
     }
 
     fn with_meeting(&self, f: impl FnOnce(&Meeting)) {

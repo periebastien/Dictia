@@ -62,6 +62,16 @@ pub const LANGUAGES: [(&str, &str); 9] = [
 /// Couleurs d'accent proposées.
 pub const ACCENTS: [&str; 4] = ["#F59E0B", "#7C83FF", "#38BDF8", "#34D399"];
 
+/// Réglages de `[reunion]` modifiables par [`Change::Reunion`].
+pub const REUNION_FIELDS: &[&str] = &[
+    "coffre",
+    "coffre_dossier",
+    "github_token",
+    "google_client_id",
+    "google_client_secret",
+    "google_refresh_token",
+];
+
 /// Modification demandée par l'interface.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -76,6 +86,12 @@ pub enum Change {
     },
     /// Clé API Claude du mode Réunion.
     ClaudeKey {
+        value: String,
+    },
+    /// Réglage texte de `[reunion]` (coffre, clé GitHub, Google), parmi
+    /// [`REUNION_FIELDS`].
+    Reunion {
+        field: String,
         value: String,
     },
     ProviderModel {
@@ -209,6 +225,12 @@ pub fn apply_config_change(text: &str, current: &Config, change: &Change) -> Res
         }
         Change::ClaudeKey { value: v } => {
             table(&mut doc, "reunion")["anthropic_api_key"] = value(v.trim());
+        }
+        Change::Reunion { field, value: v } => {
+            if !REUNION_FIELDS.contains(&field.as_str()) {
+                bail!("réglage inconnu : {field:?}");
+            }
+            table(&mut doc, "reunion")[field.as_str()] = value(v.trim());
         }
         Change::ProviderModel { provider, value: v } => {
             let v = v.trim();

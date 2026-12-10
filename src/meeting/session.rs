@@ -13,8 +13,8 @@ use tokio::task::JoinHandle;
 use super::ai::{Assistant, Effort};
 use super::live::{self, LiveEvent};
 use super::{
-    analysis_request, ask_request, now_ms, parse_card, report, worth_keeping, Line, LineSplitter,
-    PageMsg, Prompt, Transcript, Who, HELP, SUMMARY, SYSTEM,
+    analysis_request, ask_request, now_ms, parse_card, report, summary_request, system_prompt,
+    worth_keeping, Brief, Line, LineSplitter, PageMsg, Prompt, Transcript, Who, HELP,
 };
 use crate::transcription::realtime::RealtimeConfig;
 
@@ -46,8 +46,15 @@ struct Inner {
     started_ms: u64,
     /// Une question d'un interlocuteur attend une analyse.
     question_at: Mutex<Option<Instant>>,
+    /// Dossier de la réunion (fiches et tableaux), dans la partie fixe de la
+    /// consigne.
+    context: Context,
+    brief: Mutex<Brief>,
     rt: Handle,
 }
+
+/// Dossier de la réunion, partagé avec la lecture des tableaux en arrière-plan.
+pub type Context = Arc<Mutex<String>>;
 
 /// Réunion en cours.
 pub struct Meeting {
@@ -79,6 +86,8 @@ impl Meeting {
             stopped: AtomicBool::new(false),
             started_ms,
             question_at: Mutex::new(None),
+            context: Arc::default(),
+            brief: Mutex::default(),
             rt: rt.clone(),
         });
         let sources = sources
@@ -148,6 +157,18 @@ impl Meeting {
 
     pub fn started_ms(&self) -> u64 {
         self.inner.started_ms
+    }
+
+    /// Dossier de la réunion, modifiable à tout moment (le prochain appel de
+    /// l'IA le prend en compte).
+    pub fn context(&self) -> Context {
+        Arc::clone(&self.inner.context)
+    }
+
+    pub fn set_brief(&self, brief: Brief) {
+        if let Ok(mut b) = self.inner.brief.lock() {
+            *b = brief;
+        }
     }
 
     /// Bouton Aide-moi.
@@ -230,8 +251,9 @@ impl Inner {
             .lock()
             .map(|mut t| t.freeze())
             .unwrap_or_default();
+        let files = self.context.lock().map(|c| c.clone()).unwrap_or_default();
         Prompt {
-            system: SYSTEM.to_owned(),
+            system: system_prompt(&files),
             chunks,
             request,
         }
@@ -359,22 +381,46 @@ impl Inner {
             (self.emit)(PageMsg::toast("Réunion terminée : rien n'a été transcrit."));
             return;
         }
+        let with_files = self.context.lock().is_ok_and(|c| !c.trim().is_empty());
+        let date = title.get(..10).unwrap_or(&title).to_owned();
         let summary = if self.assistant.is_some() {
-            self.answer("resume", SUMMARY.to_owned(), Effort::Careful)
-                .await
-                .unwrap_or_else(|| "(Compte rendu indisponible.)".into())
+            self.answer(
+                "resume",
+                summary_request(with_files, &date),
+                Effort::Careful,
+            )
+            .await
+            .unwrap_or_else(|| "(Compte rendu indisponible.)".into())
         } else {
             "(Compte rendu indisponible : pas d'IA configurée.)".into()
         };
         let text = self
             .transcript
             .lock()
-            .map(|t| report(&title, &summary, &t))
+            .map(|t| {
+                let brief = self.brief.lock().map(|b| b.clone()).unwrap_or_default();
+                report(&title, &brief, &summary, &t)
+            })
             .unwrap_or_default();
-        let name: String = title
+        let slugs = self
+            .brief
+            .lock()
+            .map(|b| {
+                let mut v: Vec<String> = b.projets.clone();
+                v.extend(b.clients.iter().cloned());
+                v.truncate(3);
+                v.join("+")
+            })
+            .unwrap_or_default();
+        let base = if slugs.is_empty() {
+            title.clone()
+        } else {
+            format!("{title} {slugs}")
+        };
+        let name: String = base
             .chars()
             .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '+' {
                     c
                 } else {
                     '_'

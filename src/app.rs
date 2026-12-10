@@ -349,6 +349,15 @@ impl MainLoop {
                         .map_err(|e| format!("{e:#}"));
                     self.meeting.key_saved(&self.shared, result);
                 }
+                MeetingRequest::SaveReunion { field, value } => {
+                    let result = self
+                        .apply_change(&Change::Reunion {
+                            field: field.clone(),
+                            value,
+                        })
+                        .map_err(|e| format!("{e:#}"));
+                    self.meeting.reunion_saved(&self.shared, &field, result);
+                }
                 MeetingRequest::OpenFolder(folder) => open_folder(&folder),
             }
         }

@@ -196,34 +196,46 @@ Pistes notées, non planifiées.
     serveur automatique si Claude décline). Clé dans `[reunion]` de
     `config.toml` (saisie possible dans la fenêtre Réunion) ou variable
     `ANTHROPIC_API_KEY`. Sans clé Claude : l'IA de transformation de Dictia.
-  - *Lien avec le coffre* (dépôt GitHub `periebastien/coffre`, synchronisé
-    sur le PC par le module Obsidian Git) : Dictia lit la copie locale du
-    dossier, en lecture seule (rapide, sans réseau). Organisation du coffre :
-    `clients/<slug>/client.md` (en-tête `nom`, `statut`, tableau des
-    contacts), `clients/<slug>/journal.md` (échanges, le plus récent en
-    haut), `projets/{clients,internes,idees,maintenance}/`, `societes/`,
+  - *Lien avec le coffre* (dépôt GitHub privé `periebastien/coffre`) :
+    Dictia en télécharge une copie (archive GitHub, clé en lecture seule,
+    seulement les fiches `.md`) dans `%APPDATA%\Dictia\coffre\`, remise à
+    jour si le dépôt a changé ; ou lit un dossier local (`coffre_dossier`).
+    Organisation : `clients/<slug>/client.md` (en-tête `nom`, `statut`,
+    tableau des contacts), `clients/<slug>/journal.md` (le plus récent en
+    haut), `projets/{clients,internes,idees,maintenance}/` (en-tête
+    `client:`, `tableaux:`), `inbox/n8n/` (messages reçus), `societes/`,
     liens `[[fiche]]`.
-    - Au lancement : choix du client dans la liste des fiches, avec
-      suggestion automatique si un nom de contact est entendu.
-    - Fiches données à l'IA : `client.md`, les dernières entrées du journal,
-      les fiches projet liées et la fiche de la société (partie fixe de la
-      consigne, mise en cache par le fournisseur).
-    - Pendant la réunion : recherche par mots-clés dans tout le coffre
-      (environ 500 fiches, 12 Mo : index local instantané) pour ajouter les
-      fiches utiles quand un sujet est abordé.
-    - Exclus par défaut : `commercial/` et `compta/` (données sensibles que
-      le coffre demande de ne pas recopier ailleurs).
-    - Après la réunion : le compte rendu peut être déposé, sur validation,
-      dans `inbox/` du coffre, pour être intégré au journal du client comme
-      les messages WhatsApp déjà reçus par n8n.
-  - *Fin de réunion* : compte rendu (résumé, décisions, actions par
-    personne) et transcription complète enregistrés en Markdown dans
-    `%APPDATA%\Dictia\reunions\`.
+    - Au démarrage, panneau « Préparer la réunion » : recherche d'un client,
+      d'un projet ou d'un contact ; plusieurs clients et projets possibles ;
+      les projets d'un client sont proposés. Aperçu de ce que l'IA lira, avec
+      cases à décocher. Modifiable pendant la réunion (« Contexte »).
+    - Pièces données à l'IA (partie fixe de la consigne, mise en cache) :
+      fiche client, début du journal, 10 derniers messages reçus, autres
+      fiches du dossier client, fiche projet et fiches liées, société, et les
+      tableaux Google Sheets du projet (lignes non terminées en entier,
+      dernières lignes ajoutées).
+    - Tableaux : liens dans l'en-tête de la fiche projet (`tableaux:`), lus
+      avec une connexion Google en lecture seule (application Google de
+      l'utilisateur, type « Application de bureau » ; jeton dans
+      `config.toml`). Lus en arrière-plan : la réunion démarre sans attendre.
+    - Exclus toujours : `commercial/` et `compta/`.
+    - Plus tard : recherche par mots-clés dans tout le coffre pendant la
+      réunion ; suggestion du client si un nom de contact est entendu ;
+      e-mails Gmail complets et Google Docs.
+  - *Fin de réunion* : compte rendu enregistré en Markdown dans
+    `%APPDATA%\Dictia\reunions\` (en-tête `type: reunion`, `date`,
+    `clients`, `projets`) : résumé, décisions, actions, questions en suspens,
+    puis, avec un dossier : nouvelles demandes par tableau (mêmes colonnes,
+    et lignes prêtes à coller dans Google Sheets), entrées à ajouter au
+    journal de chaque client, mises à jour des fiches projet, informations
+    utiles ; enfin la transcription. À expérimenter ; plus tard, sur
+    validation : ajout direct au tableau et dépôt dans `inbox/` du coffre.
   - *Coût indicatif* : environ 0,35 € par heure pour le direct, plus la
     séparation des voix et l'analyse (quelques centimes).
   - *Vigilance* : prévenir les participants de l'enregistrement ; le contenu
     part chez le fournisseur d'IA choisi.
   - *Étapes* : 1) tableau + deux sources + direct, analyse automatique,
     Aide-moi, Demander, transcription et compte rendu enregistrés (première
-    version, à essayer en vraie réunion) ; 2) séparation des voix ;
-    3) lien avec le coffre ; 4) recherche web et capture d'écran.
+    version, à essayer en vraie réunion) ; 2) lien avec le coffre et les
+    tableaux, compte rendu exploitable (fait, à essayer) ; 3) séparation des
+    voix ; 4) recherche web et capture d'écran.
