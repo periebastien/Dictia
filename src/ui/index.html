@@ -173,6 +173,7 @@ body.compact #bar{display:flex}
     <button class="mode-chip" id="mode-chip" aria-label="Mode de fonctionnement" aria-expanded="false" title="Mode de fonctionnement"><span id="mode-chip-text">Brut</span><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="m6 9 6 6 6-6"/></svg></button>
     <div id="status" class="pill idle"><span class="dot"></span><span id="status-text">Prêt</span></div>
     <div class="grow"></div>
+    <button class="icon-btn" id="btn-meeting" aria-label="Mode Réunion" title="Mode Réunion"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></button>
     <button class="icon-btn" id="btn-stats" aria-label="Statistiques" title="Statistiques"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 16v-4M12 16V8M17 16v-7"/></svg></button>
     <button class="icon-btn" id="btn-compact" aria-label="Mode réduit : barre au premier plan" title="Mode réduit"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="11" y="13" width="7" height="4" rx="1"/></svg></button>
     <button class="icon-btn" id="btn-min" aria-label="Réduire" title="Réduire"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
@@ -413,6 +414,7 @@ body.compact #bar{display:flex}
   });
   $('btn-min').addEventListener('click', () => send({ cmd: 'minimize' }));
   $('btn-compact').addEventListener('click', () => send({ cmd: 'compact', on: true }));
+  $('btn-meeting').addEventListener('click', () => send({ cmd: 'open_meeting' }));
   $('btn-close').addEventListener('click', () => send({ cmd: 'close' }));
 
   function setStatus(s) {

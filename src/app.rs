@@ -509,6 +509,7 @@ impl MainLoop {
             Command::Capture { active } => self.hotkeys.suspend(active),
             Command::OpenFolder => open_folder(&self.dir),
             Command::DismissProblem => self.problem = None,
+            Command::OpenMeeting => self.meeting.open(),
             Command::Compact { on } => {
                 if let Some(ui) = &self.ui {
                     ui.set_compact(on, None);

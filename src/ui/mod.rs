@@ -65,6 +65,8 @@ pub enum Command {
     DismissProblem,
     /// Remise à zéro des statistiques (confirmée dans la page).
     ResetStats,
+    /// Ouvre la fenêtre Réunion.
+    OpenMeeting,
     /// Passe en barre réduite au premier plan, ou revient à la fenêtre.
     Compact {
         on: bool,
@@ -418,6 +420,10 @@ mod tests {
     fn parses_page_commands() {
         assert_eq!(Command::parse(r#"{"cmd":"ready"}"#), Some(Command::Ready));
         assert_eq!(
+            Command::parse(r#"{"cmd":"open_meeting"}"#),
+            Some(Command::OpenMeeting)
+        );
+        assert_eq!(
             Command::parse(r#"{"cmd":"dismiss_problem"}"#),
             Some(Command::DismissProblem)
         );
@@ -605,6 +611,7 @@ mod tests {
             "cmd: 'capture'",
             "cmd: 'open_folder'",
             "cmd: 'compact'",
+            "cmd: 'open_meeting'",
             "cmd: 'compact_menu'",
             "cmd: 'dictate'",
             "cmd: 'cancel_dictation'",
