@@ -140,6 +140,11 @@ Pistes notées, non planifiées.
   réunion WhatsApp ou Google Meet tenue sur le PC, affiche un tableau en
   direct (qui dit quoi) et l'analyse au fil de l'eau. Google Meet résume
   déjà, mais les participants l'ont rarement ; WhatsApp est le cas principal.
+  - *But* : m'assister pendant la réunion, pas traduire. Réunions
+    essentiellement en français. Je vois la conversation s'afficher en
+    direct (par exemple sur un fond façon tableau noir) et, à côté, l'IA
+    propose en continu idées et points importants à partir de ce que disent
+    les intervenants et moi.
   - *Deux sources audio* : le micro (= « Moi ») et le son du PC (capture
     WASAPI en boucle, `src/platform/windows.rs`) = « les autres ». Marche
     quelle que soit l'application d'appel.
@@ -155,15 +160,6 @@ Pistes notées, non planifiées.
     horodatée par personne ; à droite l'analyse, mise à jour toutes les 30 à
     60 s par l'IA de transformation : résumé en cours, idées en plus,
     questions à poser, points oubliés, décisions et actions.
-  - *Traduction en direct* : option du tableau, langue au choix (comme le
-    mode Traduire). Traduit ma voix et celle des autres, phrase par phrase.
-    La parole est transcrite en direct par l'API temps réel (Realtime OpenAI
-    ou Mistral, déjà prévue ci-dessus) ; chaque phrase terminée part aussitôt
-    vers l'IA déjà choisie pour le mode Traduire (`gpt-5.4-mini` ou
-    `mistral-medium-latest`, même consigne), en streaming. Délai visé : moins
-    d'une seconde après la fin de la phrase. Affichage : la traduction sous
-    chaque phrase d'origine, ou une colonne dédiée. Pas de voix de synthèse
-    pour l'instant (texte seulement).
   - *IA d'analyse* : API de discussion classique (pas besoin de l'API vocale),
     via l'IA de transformation existante : `gpt-5.4-mini` (OpenAI) ou
     `mistral-medium-latest` (Mistral) pour le direct ; modèle plus fort
@@ -196,4 +192,4 @@ Pistes notées, non planifiées.
   - *Vigilance* : prévenir les participants de l'enregistrement ; le contenu
     part chez le fournisseur d'IA choisi.
   - *Étapes* : 1) tableau + deux sources + direct ; 2) analyse en continu ;
-    3) traduction en direct ; 4) séparation des voix ; 5) compte rendu final.
+    3) séparation des voix ; 4) compte rendu final.
