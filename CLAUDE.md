@@ -156,10 +156,37 @@ Pistes notées, non planifiées.
     modèle avec séparation des voix (`gpt-4o-transcribe-diarize` chez OpenAI,
     Voxtral Mini Transcribe 2 chez Mistral) qui remplace « Autre » par
     « Personne A, B… » ; noms modifiables d'un clic.
-  - *Tableau* (fenêtre Dictia, WebView2) : à gauche la transcription
-    horodatée par personne ; à droite l'analyse, mise à jour toutes les 30 à
-    60 s par l'IA de transformation : résumé en cours, idées en plus,
-    questions à poser, points oubliés, décisions et actions.
+  - *Intégré à Dictia* (pas de programme séparé) : mêmes clés, même moteur
+    temps réel, même IA de transformation, même fenêtre WebView2. Rien ne
+    tourne tant que la réunion n'est pas lancée : la dictée reste aussi
+    légère. Ouverture par le menu de l'icône (« Mode Réunion… »).
+  - *Tableau* (fenêtre redimensionnable `src/meeting/reunion.html`) : à
+    gauche la conversation à la craie sur un tableau noir (« Moi » en jaune,
+    « Autres » en bleu, heure de chaque phrase, phrase en cours en gris) ;
+    à droite l'assistant : bouton « Aide-moi » (aussi Ctrl+Alt+A), champ
+    « Demander… », puis les cartes de l'IA, la plus récente en haut.
+  - *Contexte de l'IA* : jamais une phrase isolée. Chaque analyse reçoit toute
+    la conversation (qui parle, heure). Réunion longue : résumé du début
+    (mis à jour toutes les 10 min environ) + les 10 dernières minutes mot à
+    mot. Plus, plus tard, les fiches du coffre. Partie fixe en tête de la
+    consigne pour profiter du cache du fournisseur.
+  - *Analyse automatique* : toutes les 30 à 45 s de parole, et aussitôt
+    qu'un intervenant pose une question. N'ajoute que des cartes *nouvelles*
+    (la liste des cartes déjà montrées est jointe), au plus 3, ou rien.
+    Types : question posée (+ réponse possible), point important, idée,
+    à lui demander, point oublié, décision ou action.
+  - *Aide-moi* : l'IA repère dans les dernières minutes la question ou le
+    problème en cours et propose une solution concrète, pas à pas (ex. le
+    client ne trouve pas un réglage de WordPress → le chemin exact).
+    Réponse en streaming, en haut de la colonne. Plus tard : recherche web
+    en option (plus précis, plus lent) et capture de l'écran partagé.
+  - *Demander* : question libre tapée, réponse avec le contexte de la
+    réunion (et du coffre plus tard).
+  - *Audio* : seuls les passages de parole sont envoyés (détection locale du
+    volume, 300 ms avant le début gardées) : moins cher, et l'API reçoit
+    des phrases entières. Fin de phrase après ~0,7 s de silence (ou 15 s de
+    parole continue). Conseil : un casque, sinon le micro reprend la voix
+    des autres.
   - *IA d'analyse* : API de discussion classique (pas besoin de l'API vocale),
     via l'IA de transformation existante : `gpt-5.4-mini` (OpenAI) ou
     `mistral-medium-latest` (Mistral) pour le direct ; modèle plus fort
@@ -191,5 +218,7 @@ Pistes notées, non planifiées.
     séparation des voix et l'analyse (quelques centimes).
   - *Vigilance* : prévenir les participants de l'enregistrement ; le contenu
     part chez le fournisseur d'IA choisi.
-  - *Étapes* : 1) tableau + deux sources + direct ; 2) analyse en continu ;
-    3) séparation des voix ; 4) compte rendu final.
+  - *Étapes* : 1) tableau + deux sources + direct, analyse automatique,
+    Aide-moi, Demander, transcription et compte rendu enregistrés (première
+    version, à essayer en vraie réunion) ; 2) séparation des voix ;
+    3) lien avec le coffre ; 4) recherche web et capture d'écran.

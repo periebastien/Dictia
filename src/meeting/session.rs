@@ -1,0 +1,381 @@
+//! Déroulement d'une réunion : sources transcrites, conversation, analyse
+//! automatique, Aide-moi, questions, et compte rendu à l'arrêt.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use super::ai::{Assistant, Effort};
+use super::live::{self, LiveEvent};
+use super::{
+    analysis_request, ask_request, now_ms, parse_card, report, worth_keeping, Line, LineSplitter,
+    PageMsg, Prompt, Transcript, Who, HELP, SUMMARY, SYSTEM,
+};
+use crate::transcription::realtime::RealtimeConfig;
+
+pub type Emit = Arc<dyn Fn(PageMsg) + Send + Sync>;
+
+/// Source à transcrire.
+pub struct SourceSpec {
+    pub who: Who,
+    pub config: RealtimeConfig,
+    pub audio: mpsc::UnboundedReceiver<Vec<f32>>,
+    pub threshold_db: f32,
+}
+
+/// Quand lancer l'analyse automatique.
+const FIRST_AFTER_CHARS: usize = 250;
+const MIN_NEW_CHARS: usize = 80;
+const PERIOD: Duration = Duration::from_secs(40);
+const AFTER_QUESTION: Duration = Duration::from_secs(8);
+
+struct Inner {
+    emit: Emit,
+    transcript: Mutex<Transcript>,
+    /// Cartes déjà montrées (type, texte).
+    cards: Mutex<Vec<(String, String)>>,
+    assistant: Option<Arc<Assistant>>,
+    analyzing: AtomicBool,
+    next_id: AtomicU64,
+    stopped: AtomicBool,
+    started_ms: u64,
+    /// Une question d'un interlocuteur attend une analyse.
+    question_at: Mutex<Option<Instant>>,
+    rt: Handle,
+}
+
+/// Réunion en cours.
+pub struct Meeting {
+    inner: Arc<Inner>,
+    sources: Vec<JoinHandle<()>>,
+    analysis: JoinHandle<()>,
+}
+
+/// État des sources, pour la page.
+pub type Connected = Arc<Mutex<[bool; 2]>>;
+
+impl Meeting {
+    pub fn start(
+        rt: &Handle,
+        sources: Vec<SourceSpec>,
+        assistant: Option<Arc<Assistant>>,
+        emit: Emit,
+        connected: Connected,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let started_ms = now_ms();
+        let inner = Arc::new(Inner {
+            emit,
+            transcript: Mutex::new(Transcript::new(started_ms)),
+            cards: Mutex::default(),
+            assistant,
+            analyzing: AtomicBool::new(false),
+            next_id: AtomicU64::new(1),
+            stopped: AtomicBool::new(false),
+            started_ms,
+            question_at: Mutex::new(None),
+            rt: rt.clone(),
+        });
+        let sources = sources
+            .into_iter()
+            .map(|spec| {
+                let inner = Arc::clone(&inner);
+                let connected = Arc::clone(&connected);
+                let on_change = Arc::clone(&on_change);
+                let who = spec.who;
+                rt.spawn(live::run_source(
+                    spec.config,
+                    spec.audio,
+                    spec.threshold_db,
+                    move |event| match event {
+                        LiveEvent::Partial(text) => (inner.emit)(PageMsg::Partial { who, text }),
+                        LiveEvent::Final(text) => inner.add_line(who, text),
+                        LiveEvent::Connected(on) => {
+                            if let Ok(mut c) = connected.lock() {
+                                c[who as usize] = on;
+                            }
+                            on_change();
+                        }
+                        LiveEvent::Problem(text) => (inner.emit)(PageMsg::error(text)),
+                    },
+                ))
+            })
+            .collect();
+        let analysis = {
+            let inner = Arc::clone(&inner);
+            rt.spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(2));
+                let mut last = Instant::now();
+                let mut analyzed_chars = 0usize;
+                while !inner.stopped.load(Ordering::SeqCst) {
+                    tick.tick().await;
+                    let chars = inner.transcript.lock().map_or(0, |t| t.chars());
+                    let new = chars.saturating_sub(analyzed_chars);
+                    let question = inner
+                        .question_at
+                        .lock()
+                        .ok()
+                        .and_then(|q| *q)
+                        .is_some_and(|at| at.elapsed() >= Duration::from_millis(1500))
+                        && last.elapsed() >= AFTER_QUESTION;
+                    let due = if analyzed_chars == 0 {
+                        chars >= FIRST_AFTER_CHARS || (question && chars > 0)
+                    } else {
+                        new >= MIN_NEW_CHARS && (last.elapsed() >= PERIOD || question)
+                    };
+                    if due && !inner.analyzing.load(Ordering::SeqCst) {
+                        if let Ok(mut q) = inner.question_at.lock() {
+                            *q = None;
+                        }
+                        last = Instant::now();
+                        analyzed_chars = chars;
+                        inner.analyze().await;
+                    }
+                }
+            })
+        };
+        Self {
+            inner,
+            sources,
+            analysis,
+        }
+    }
+
+    pub fn started_ms(&self) -> u64 {
+        self.inner.started_ms
+    }
+
+    /// Bouton Aide-moi.
+    pub fn help(&self) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.rt.spawn(async move {
+            inner
+                .answer("aide", HELP.to_owned(), Effort::Fast)
+                .await;
+        });
+    }
+
+    /// Question tapée dans « Demander ».
+    pub fn ask(&self, question: String) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.rt.spawn(async move {
+            inner
+                .answer("reponse", ask_request(&question), Effort::Fast)
+                .await;
+        });
+    }
+
+    /// Arrête la réunion. Les sources se terminent quand leur audio se ferme
+    /// (captures fermées par l'appelant) ; le compte rendu est rédigé puis
+    /// enregistré dans `folder`, sous `title` (date et heure). `done` est
+    /// appelé à la fin.
+    pub fn stop(self, folder: PathBuf, title: String, done: impl FnOnce() + Send + 'static) {
+        self.inner.stopped.store(true, Ordering::SeqCst);
+        self.analysis.abort();
+        let inner = Arc::clone(&self.inner);
+        let sources = self.sources;
+        self.inner.rt.spawn(async move {
+            for source in sources {
+                let _ = tokio::time::timeout(Duration::from_secs(5), source).await;
+            }
+            inner.finish(folder, title).await;
+            done();
+        });
+    }
+}
+
+impl Inner {
+    fn add_line(&self, who: Who, text: String) {
+        let text = text.trim().to_owned();
+        if !worth_keeping(&text) {
+            return;
+        }
+        let at_ms = now_ms();
+        if who == Who::Autres && text.ends_with('?') {
+            if let Ok(mut q) = self.question_at.lock() {
+                *q = Some(Instant::now());
+            }
+        }
+        if let Ok(mut t) = self.transcript.lock() {
+            t.push(Line {
+                who,
+                text: text.clone(),
+                at_ms,
+            });
+        }
+        (self.emit)(PageMsg::Line { who, text, at_ms });
+    }
+
+    fn id(&self) -> String {
+        format!("c{}", self.next_id.fetch_add(1, Ordering::SeqCst))
+    }
+
+    fn prompt(&self, request: String) -> Prompt {
+        let chunks = self
+            .transcript
+            .lock()
+            .map(|mut t| t.freeze())
+            .unwrap_or_default();
+        Prompt {
+            system: SYSTEM.to_owned(),
+            chunks,
+            request,
+        }
+    }
+
+    fn busy(&self, text: &str) {
+        (self.emit)(PageMsg::Busy { text: text.into() });
+    }
+
+    fn no_assistant(&self) -> bool {
+        if self.assistant.is_none() {
+            (self.emit)(PageMsg::error(
+                "Assistant indisponible : ajoutez une clé API Claude (ou une clé pour l'IA de \
+                 transformation dans les Réglages).",
+            ));
+            return true;
+        }
+        false
+    }
+
+    /// Analyse automatique : nouvelles cartes, affichées ligne par ligne.
+    async fn analyze(&self) {
+        let Some(assistant) = self.assistant.clone() else {
+            return;
+        };
+        self.analyzing.store(true, Ordering::SeqCst);
+        self.busy("Analyse…");
+        let previous = self.cards.lock().map(|c| c.clone()).unwrap_or_default();
+        let prompt = self.prompt(analysis_request(&previous));
+        let start = Instant::now();
+        let mut splitter = LineSplitter::default();
+        let mut count = 0;
+        let mut show = |line: &str| {
+            if let Some((kind, text)) = parse_card(line) {
+                if count < 3 {
+                    count += 1;
+                    if let Ok(mut c) = self.cards.lock() {
+                        c.push((kind.to_owned(), text.clone()));
+                    }
+                    (self.emit)(PageMsg::Card {
+                        id: self.id(),
+                        kind: kind.to_owned(),
+                        at_ms: now_ms(),
+                        text: Some(text),
+                        delta: None,
+                        busy: false,
+                    });
+                }
+            }
+        };
+        let result = assistant
+            .run(&prompt, Effort::Fast, |delta| {
+                for line in splitter.push(delta) {
+                    show(&line);
+                }
+            })
+            .await;
+        if let Some(rest) = splitter.finish() {
+            show(&rest);
+        }
+        match result {
+            Ok(_) => log::info!(
+                "réunion : analyse en {} ms ({} carte(s))",
+                start.elapsed().as_millis(),
+                count
+            ),
+            Err(e) => {
+                log::warn!("réunion : analyse : {e:#}");
+                (self.emit)(PageMsg::error(format!("Analyse impossible : {e:#}")));
+            }
+        }
+        self.busy("");
+        self.analyzing.store(false, Ordering::SeqCst);
+    }
+
+    /// Réponse affichée au fil de l'eau dans une carte (`aide`, `reponse`).
+    async fn answer(&self, kind: &str, request: String, effort: Effort) -> Option<String> {
+        if self.no_assistant() {
+            return None;
+        }
+        let assistant = self.assistant.clone()?;
+        let id = self.id();
+        let at_ms = now_ms();
+        let card = |text: Option<String>, delta: Option<String>, busy: bool| PageMsg::Card {
+            id: id.clone(),
+            kind: kind.to_owned(),
+            at_ms,
+            text,
+            delta,
+            busy,
+        };
+        (self.emit)(card(Some(String::new()), None, true));
+        let prompt = self.prompt(request);
+        let start = Instant::now();
+        let result = assistant
+            .run(&prompt, effort, |delta| {
+                (self.emit)(card(None, Some(delta.to_owned()), true));
+            })
+            .await;
+        match result {
+            Ok(text) => {
+                log::info!(
+                    "réunion : réponse « {kind} » en {} ms",
+                    start.elapsed().as_millis()
+                );
+                (self.emit)(card(Some(text.clone()), None, false));
+                Some(text)
+            }
+            Err(e) => {
+                log::warn!("réunion : {kind} : {e:#}");
+                (self.emit)(card(Some(format!("Réponse impossible : {e:#}")), None, false));
+                None
+            }
+        }
+    }
+
+    /// Compte rendu et transcription enregistrés en Markdown.
+    async fn finish(&self, folder: PathBuf, title: String) {
+        let empty = self.transcript.lock().map_or(true, |t| t.lines.is_empty());
+        if empty {
+            (self.emit)(PageMsg::toast("Réunion terminée : rien n'a été transcrit."));
+            return;
+        }
+        let summary = if self.assistant.is_some() {
+            self.answer("resume", SUMMARY.to_owned(), Effort::Careful)
+                .await
+                .unwrap_or_else(|| "(Compte rendu indisponible.)".into())
+        } else {
+            "(Compte rendu indisponible : pas d'IA configurée.)".into()
+        };
+        let text = self
+            .transcript
+            .lock()
+            .map(|t| report(&title, &summary, &t))
+            .unwrap_or_default();
+        let name: String = title
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .collect();
+        let path = folder.join(format!("{name}.md"));
+        let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, text));
+        match saved {
+            Ok(()) => {
+                log::info!("réunion enregistrée : {}", path.display());
+                (self.emit)(PageMsg::toast(format!(
+                    "Compte rendu enregistré : {}",
+                    path.display()
+                )));
+            }
+            Err(e) => (self.emit)(PageMsg::error(format!(
+                "Enregistrement impossible ({}) : {e}",
+                path.display()
+            ))),
+        }
+    }
+}
