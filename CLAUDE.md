@@ -159,12 +159,26 @@ Pistes notées, non planifiées.
     via l'IA de transformation existante : `gpt-5.4-mini` (OpenAI) ou
     `mistral-medium-latest` (Mistral) pour le direct ; modèle plus fort
     possible pour le compte rendu final.
-  - *Lien avec le coffre Obsidian* : le coffre est un dossier sur le PC,
-    lu directement (lecture seule). Au début de la réunion, on choisit le
-    projet ou le client ; ses fiches sont ajoutées à la consigne de l'IA
-    (partie fixe, mise en cache par le fournisseur, donc peu coûteuse).
-    Ensuite, recherche par mots-clés dans le coffre sur les sujets abordés
-    pour ajouter les fiches utiles au fil de la réunion.
+  - *Lien avec le coffre* (dépôt GitHub `periebastien/coffre`, synchronisé
+    sur le PC par le module Obsidian Git) : Dictia lit la copie locale du
+    dossier, en lecture seule (rapide, sans réseau). Organisation du coffre :
+    `clients/<slug>/client.md` (en-tête `nom`, `statut`, tableau des
+    contacts), `clients/<slug>/journal.md` (échanges, le plus récent en
+    haut), `projets/{clients,internes,idees,maintenance}/`, `societes/`,
+    liens `[[fiche]]`.
+    - Au lancement : choix du client dans la liste des fiches, avec
+      suggestion automatique si un nom de contact est entendu.
+    - Fiches données à l'IA : `client.md`, les dernières entrées du journal,
+      les fiches projet liées et la fiche de la société (partie fixe de la
+      consigne, mise en cache par le fournisseur).
+    - Pendant la réunion : recherche par mots-clés dans tout le coffre
+      (environ 500 fiches, 12 Mo : index local instantané) pour ajouter les
+      fiches utiles quand un sujet est abordé.
+    - Exclus par défaut : `commercial/` et `compta/` (données sensibles que
+      le coffre demande de ne pas recopier ailleurs).
+    - Après la réunion : le compte rendu peut être déposé, sur validation,
+      dans `inbox/` du coffre, pour être intégré au journal du client comme
+      les messages WhatsApp déjà reçus par n8n.
   - *Fin de réunion* : compte rendu (résumé, décisions, actions par
     personne) et transcription complète enregistrés en Markdown dans
     `%APPDATA%\Dictia\reunions\`.
