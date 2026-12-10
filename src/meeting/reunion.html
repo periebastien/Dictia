@@ -305,8 +305,8 @@ const VAULT = {
     {id:'camping-les-pins', nom:'Camping Les Pins', contacts:['Julien Roux'], docs:[], msgs:0},
   ],
   projets:[
-    {id:'martin-site', nom:'Site vitrine', client:'boulangerie-martin'},
-    {id:'martin-boutique', nom:'Boutique en ligne', client:'boulangerie-martin'},
+    {id:'martin-site', nom:'Site vitrine', client:'boulangerie-martin', sheet:6},
+    {id:'martin-boutique', nom:'Boutique en ligne', client:'boulangerie-martin', sheet:14},
     {id:'durand-maintenance', nom:'Maintenance WordPress', client:'atelier-durand'},
     {id:'leroy-refonte', nom:'Refonte du site', client:'cabinet-leroy'},
     {id:'pins-resa', nom:'Réservations en ligne', client:'camping-les-pins'},
@@ -355,9 +355,8 @@ function renderPrep() {
     row('Fiche client et contacts', 'client.md', 600);
     row('Journal des échanges', '20 dernières entrées', 4000);
     if (c.msgs) row('Messages reçus (WhatsApp, e-mails)', c.msgs + ' ces 30 derniers jours', c.msgs * 300);
-    if (c.sheet) row('Tableau des corrections (Google Sheets)', c.sheet + ' demandes en cours + changements récents', c.sheet * 120);
     if (c.docs.length) row('Documents du dossier', c.docs.join(', '), c.docs.length * 1500);
-    VAULT.projets.filter((x) => x.client === p.id && picked.some((y) => y.kind === 'projet' && y.id === x.id)).forEach((x) => row('Projet « ' + x.nom + ' »', 'fiche + fiches liées', 2500));
+    VAULT.projets.filter((x) => x.client === p.id && picked.some((y) => y.kind === 'projet' && y.id === x.id)).forEach((x) => { row('Projet « ' + x.nom + ' »', 'fiche + fiches liées', 2500); if (x.sheet) row(' Tableau des corrections du projet', x.sheet + ' demandes en cours (Google Sheets)', x.sheet * 120); });
     row('Fiche de la société', 'societes/', 400);
   });
   if (!picked.length) read.innerHTML = '<span class="none">Rien pour l\'instant.</span>';
