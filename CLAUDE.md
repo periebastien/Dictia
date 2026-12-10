@@ -155,6 +155,16 @@ Pistes notées, non planifiées.
     horodatée par personne ; à droite l'analyse, mise à jour toutes les 30 à
     60 s par l'IA de transformation : résumé en cours, idées en plus,
     questions à poser, points oubliés, décisions et actions.
+  - *IA d'analyse* : API de discussion classique (pas besoin de l'API vocale),
+    via l'IA de transformation existante : `gpt-5.4-mini` (OpenAI) ou
+    `mistral-medium-latest` (Mistral) pour le direct ; modèle plus fort
+    possible pour le compte rendu final.
+  - *Lien avec le coffre Obsidian* : le coffre est un dossier sur le PC,
+    lu directement (lecture seule). Au début de la réunion, on choisit le
+    projet ou le client ; ses fiches sont ajoutées à la consigne de l'IA
+    (partie fixe, mise en cache par le fournisseur, donc peu coûteuse).
+    Ensuite, recherche par mots-clés dans le coffre sur les sujets abordés
+    pour ajouter les fiches utiles au fil de la réunion.
   - *Fin de réunion* : compte rendu (résumé, décisions, actions par
     personne) et transcription complète enregistrés en Markdown dans
     `%APPDATA%\Dictia\reunions\`.
