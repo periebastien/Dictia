@@ -987,7 +987,7 @@ body.compact #bar{display:flex}
       lines.push(el('div', { class: 'line', text: 'Mesuré : médiane ' + secs(s.wait_median_ms) + ' · 9 sur 10 sous ' + secs(s.wait_p90_ms)
         + ' · parole médiane ' + secs(s.speech_median_ms) + (s.first_text_median_ms != null ? ' · 1er texte ' + secs(s.first_text_median_ms) : '') }));
       return el('div', { class: 'stat' + (s === bestFitted && stats.filter((x) => x.fitted).length > 1 ? ' best' : '') }, [
-        el('div', { class: 'top' }, [el('b', { text: s.label, title: s.label }), el('span', { text: s.count + (s.count > 1 ? ' dictées' : ' dictée') })]),
+        el('div', { class: 'top' }, [el('b', { text: s.label, title: s.label }), el('span', { text: s.count.toLocaleString('fr-FR') + (s.count > 1 ? ' dictées' : ' dictée'), title: s.used < s.count ? 'Calcul sur les ' + s.used + ' plus récentes' : '' })]),
         el('div', { class: 'big' }, [secs(s.reference_ms), el('small', { text: s.fitted ? 'pour 10 s de parole' : 'médiane (provisoire)' })]),
         el('div', { class: 'bar' }, [el('span', { style: 'width:' + Math.max(3, Math.round(100 * s.reference_ms / max)) + '%' })]),
         ...lines

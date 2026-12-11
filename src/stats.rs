@@ -28,7 +28,11 @@ const MIN_FIT_SPREAD_MS: u64 = 2_000;
 pub struct ModelStats {
     /// « Mistral · voxtral-mini-latest », « OpenAI Realtime · … »…
     pub label: String,
+    /// Nombre total de dictées avec ce modèle.
     pub count: usize,
+    /// Dictées utilisées pour les calculs (les plus récentes, au plus
+    /// [`WINDOW`]).
+    pub used: usize,
     /// Attente prévue pour 10 s de parole (chiffre comparable).
     pub reference_ms: u64,
     /// `true` si `reference_ms` vient de la droite ajustée ; sinon c'est la
@@ -179,7 +183,8 @@ pub fn compute(csv: &str) -> Vec<ModelStats> {
             };
             ModelStats {
                 label: label.to_owned(),
-                count: recent.len(),
+                count: rows.iter().filter(|r| r.label == label).count(),
+                used: recent.len(),
                 reference_ms,
                 fitted,
                 fixed_ms,
@@ -353,7 +358,8 @@ mod tests {
             })
             .collect();
         let stats = compute(&csv(&rows));
-        assert_eq!(stats[0].count, WINDOW);
+        assert_eq!(stats[0].count, WINDOW + 50);
+        assert_eq!(stats[0].used, WINDOW);
         assert_eq!(
             stats[0].wait_p90_ms, 100,
             "les anciennes dictées lentes sont exclues"
