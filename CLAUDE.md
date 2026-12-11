@@ -241,3 +241,10 @@ Pistes notées, non planifiées.
     version, à essayer en vraie réunion) ; 2) lien avec le coffre et les
     tableaux, compte rendu exploitable (fait, à essayer) ; 3) séparation des
     voix ; 4) recherche web et capture d'écran.
+- **Réunion sur place (idée, mise de côté)** : pour une réunion en présentiel,
+  un seul micro capte tout le monde. Transcription par blocs (10 à 30 s de
+  retard) avec un modèle qui sépare les voix (`gpt-4o-transcribe-diarize`,
+  Voxtral Mini Transcribe 2) ; un extrait de 10 s de ma voix permet de me
+  reconnaître comme « Moi », les autres deviennent « Personne A, B… »,
+  renommables. Choix au démarrage : « Appel sur le PC » ou « Réunion sur
+  place ».
