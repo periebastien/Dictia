@@ -48,13 +48,29 @@ impl Capture {
         let on_error: ErrorCallback = Arc::new(on_error);
         thread::Builder::new()
             .name("dictia-reunion-audio".into())
-            .spawn(move || match open_stream(&input, rate, tx, on_error) {
-                Ok(_stream) => {
-                    let _ = ready_tx.send(Ok(()));
-                    let _ = stop_rx.recv();
+            .spawn(move || {
+                if let Input::Mic(name) = &input {
+                    match crate::platform::CommMic::open(name, rate) {
+                        Ok(mic) => {
+                            log::info!(
+                                "réunion : micro « {} » en mode appel (écho retiré par Windows)",
+                                mic.name
+                            );
+                            let _ = ready_tx.send(Ok(()));
+                            run_comm_mic(mic, rate, &tx, &stop_rx, &*on_error);
+                            return;
+                        }
+                        Err(e) => log::warn!("réunion : mode appel indisponible ({e:#})"),
+                    }
                 }
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
+                match open_stream(&input, rate, tx, on_error) {
+                    Ok(_stream) => {
+                        let _ = ready_tx.send(Ok(()));
+                        let _ = stop_rx.recv();
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                    }
                 }
             })
             .context("création du thread audio")?;
@@ -62,6 +78,31 @@ impl Capture {
             .recv_timeout(std::time::Duration::from_secs(5))
             .map_err(|_| anyhow!("ouverture audio trop lente"))??;
         Ok(Self { stop_tx })
+    }
+}
+
+/// Lit le micro en mode appel jusqu'à la fermeture, par blocs de 50 ms.
+fn run_comm_mic(
+    mut mic: crate::platform::CommMic,
+    rate: u32,
+    tx: &UnboundedSender<Vec<f32>>,
+    stop_rx: &mpsc::Receiver<()>,
+    on_error: &(dyn Fn(String) + Send + Sync),
+) {
+    let chunk = (rate / 20) as usize;
+    let mut pending: Vec<f32> = Vec::with_capacity(chunk * 2);
+    loop {
+        match stop_rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {}
+            _ => return,
+        }
+        if let Err(e) = mic.read(std::time::Duration::from_millis(100), &mut pending) {
+            on_error(format!("{e:#}"));
+            return;
+        }
+        if pending.len() >= chunk && tx.send(std::mem::take(&mut pending)).is_err() {
+            return;
+        }
     }
 }
 

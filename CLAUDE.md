@@ -189,8 +189,11 @@ Pistes notées, non planifiées.
   - *Audio* : seuls les passages de parole sont envoyés (détection locale du
     volume, 300 ms avant le début gardées) : moins cher, et l'API reçoit
     des phrases entières. Fin de phrase après ~0,7 s de silence (ou 15 s de
-    parole continue). Sans casque, le micro reprend la voix des autres :
-    les passages de « Moi » qui répètent ce que les autres viennent de dire
+    parole continue). Sans casque, le micro reprend la voix des autres.
+    Le micro est donc ouvert « comme un logiciel d'appel » (catégorie
+    Communications de WASAPI, `src/platform/comm_mic.rs`) : Windows retire
+    l'écho des haut-parleurs avant l'envoi (pas de transcription payée en
+    double) ; sinon, repli sur l'ouverture normale. En dernier recours, les passages de « Moi » qui répètent ce que les autres viennent de dire
     (suites d'au moins 3 mots, dans les 20 s) sont retirés du texte. Un
     casque reste conseillé (moins d'audio envoyé, rien de perdu).
   - *IA d'analyse* : Claude (`claude-opus-5-5`, API Messages d'Anthropic,
