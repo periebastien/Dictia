@@ -74,9 +74,16 @@ pub enum PageMsg {
         text: String,
     },
     Line {
+        /// Numéro de la phrase, pour la corriger ensuite (voir `Edit`).
+        id: usize,
         who: Who,
         text: String,
         at_ms: u64,
+    },
+    /// Phrase corrigée après coup (écho retiré) ; texte vide : supprimée.
+    Edit {
+        id: usize,
+        text: String,
     },
     Card {
         id: String,
@@ -219,12 +226,35 @@ impl Transcript {
         }
     }
 
-    pub fn push(&mut self, line: Line) {
+    /// Ajoute une phrase ; renvoie son numéro.
+    pub fn push(&mut self, line: Line) -> usize {
         self.lines.push(line);
+        self.lines.len() - 1
     }
 
-    /// `[mm:ss] Moi : texte` (temps écoulé depuis le début).
+    /// Phrases de `who` dites depuis `since_ms` : (numéro, texte).
+    pub fn recent(&self, who: Who, since_ms: u64) -> Vec<(usize, String)> {
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.who == who && l.at_ms >= since_ms && !l.text.is_empty())
+            .map(|(i, l)| (i, l.text.clone()))
+            .collect()
+    }
+
+    /// Remplace le texte d'une phrase (vide : phrase retirée).
+    pub fn set_text(&mut self, id: usize, text: String) {
+        if let Some(l) = self.lines.get_mut(id) {
+            l.text = text;
+        }
+    }
+
+    /// `[mm:ss] Moi : texte` (temps écoulé depuis le début ; rien pour une
+    /// phrase retirée).
     fn render_line(&self, line: &Line) -> String {
+        if line.text.is_empty() {
+            return String::new();
+        }
         let s = line.at_ms.saturating_sub(self.start_ms) / 1000;
         let (h, m, s) = (s / 3600, (s / 60) % 60, s % 60);
         let time = if h > 0 {
@@ -260,6 +290,7 @@ impl Transcript {
     pub fn markdown(&self) -> String {
         self.lines
             .iter()
+            .filter(|l| !l.text.is_empty())
             .map(|l| format!("- {}", self.render_line(l)))
             .collect()
     }
@@ -279,6 +310,98 @@ pub fn worth_keeping(text: &str) -> bool {
             t.as_str(),
             "merci" | "merci beaucoup" | "sous-titrage st' 501" | "..." | "euh" | "hum"
         )
+}
+
+// ---------------------------------------------------------------------------
+// Écho : sans casque, mon micro réentend le son du PC
+
+/// Fenêtre où une phrase des autres peut revenir en écho dans mon micro.
+pub const ECHO_WINDOW_MS: u64 = 20_000;
+
+fn word_key(token: &str) -> String {
+    token
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Retire de `line` (mon micro) les passages qui répètent `heard` (ce que
+/// les autres viennent de dire, entendu par mon micro dans les
+/// haut-parleurs) : suites d'au moins 3 mots identiques, ou toute la phrase
+/// si elle est plus courte. Renvoie le texte restant, `None` s'il ne reste
+/// presque rien.
+pub fn strip_echo(line: &str, heard: &[String]) -> Option<String> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let keys: Vec<String> = tokens.iter().map(|t| word_key(t)).collect();
+    let reference: Vec<String> = heard
+        .iter()
+        .flat_map(|h| h.split_whitespace().map(word_key))
+        .filter(|k| !k.is_empty())
+        .collect();
+    let words = keys.iter().filter(|k| !k.is_empty()).count();
+    if words == 0 || reference.is_empty() {
+        return Some(line.to_owned());
+    }
+    let min_run = 3.min(words);
+    let mut removed = vec![false; tokens.len()];
+    let mut i = 0;
+    while i < tokens.len() {
+        if keys[i].is_empty() {
+            i += 1;
+            continue;
+        }
+        // Plus longue suite de mots (ponctuation ignorée) présente telle quelle
+        // dans ce qui a été entendu.
+        let mut best = 0;
+        for start in 0..reference.len() {
+            let (mut a, mut b, mut n) = (i, start, 0);
+            while a < tokens.len() && b < reference.len() {
+                if keys[a].is_empty() {
+                    a += 1;
+                    continue;
+                }
+                if keys[a] != reference[b] {
+                    break;
+                }
+                a += 1;
+                b += 1;
+                n += 1;
+            }
+            if n > best {
+                best = n;
+            }
+        }
+        if best >= min_run {
+            let mut n = 0;
+            while i < tokens.len() && (n < best || keys[i].is_empty()) {
+                if !keys[i].is_empty() {
+                    n += 1;
+                }
+                removed[i] = true;
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if !removed.iter().any(|&r| r) {
+        return Some(line.to_owned());
+    }
+    let rest: Vec<&str> = tokens
+        .iter()
+        .zip(&removed)
+        .filter(|(_, &r)| !r)
+        .map(|(t, _)| *t)
+        .collect();
+    let left = rest.iter().filter(|t| !word_key(t).is_empty()).count();
+    // Il ne reste qu'un fragment : toute la phrase était un écho.
+    if left < 3 || left * 4 < words {
+        return None;
+    }
+    let text = rest.join(" ");
+    let text = text.trim_start_matches([',', '.', '?', '!', ';', ':', '…', ' ']);
+    Some(text.to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -640,8 +763,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn removes_echo_of_the_others() {
+        let heard = vec![
+            "Est-ce que tu as une oreillette, toi,".to_owned(),
+            "il est au téléphone ? Non, non, non, non, Cyril, parce que quand tu vas être"
+                .to_owned(),
+        ];
+        // Écho complet, sur deux phrases des autres.
+        assert_eq!(
+            strip_echo(
+                "Est-ce que tu as une oreillette, toi, ? Tu parles à moi ou... Il est au \
+                 téléphone. Non, non, non, non. Cyril, parce que quand tu vas être",
+                &heard
+            ),
+            None
+        );
+        // Écho suivi de mes propres mots : seuls mes mots restent.
+        assert_eq!(
+            strip_echo(
+                "Il est au téléphone. Alors attends, moi je vais enregistrer maintenant.",
+                &heard
+            ),
+            Some("Alors attends, moi je vais enregistrer maintenant.".into())
+        );
+        // Courte phrase répétée telle quelle.
+        assert_eq!(strip_echo("Oui, ça va.", &["Oui, ça va.".into()]), None);
+        // Rien de commun (ou trop peu) : phrase gardée.
+        assert_eq!(
+            strip_echo("Comment ça va ? Ouais, ça va.", &["Oui, ça va.".into()]),
+            Some("Comment ça va ? Ouais, ça va.".into())
+        );
+        assert_eq!(strip_echo("Bonjour", &[]), Some("Bonjour".into()));
+    }
+
+    #[test]
     fn page_messages_are_json_scripts() {
         let s = PageMsg::Line {
+            id: 0,
             who: Who::Autres,
             text: "</script>\"x".into(),
             at_ms: 5,
@@ -711,6 +869,7 @@ mod tests {
             "case 'toast'",
             "case 'error'",
             "case 'clear'",
+            "case 'edit'",
             "cmd:'help'",
             "cmd:'ask'",
             "cmd:'open_folder'",

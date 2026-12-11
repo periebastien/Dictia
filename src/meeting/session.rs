@@ -221,24 +221,65 @@ impl Meeting {
 
 impl Inner {
     fn add_line(&self, who: Who, text: String) {
-        let text = text.trim().to_owned();
+        let mut text = text.trim().to_owned();
         if !worth_keeping(&text) {
             return;
         }
         let at_ms = now_ms();
+        let since = at_ms.saturating_sub(super::ECHO_WINDOW_MS);
+        let Ok(mut t) = self.transcript.lock() else {
+            return;
+        };
+        let mut edits = Vec::new();
+        match who {
+            // Mon micro a pu réentendre ce que les autres viennent de dire.
+            Who::Moi => {
+                let heard: Vec<String> = t
+                    .recent(Who::Autres, since)
+                    .into_iter()
+                    .map(|(_, x)| x)
+                    .collect();
+                match super::strip_echo(&text, &heard) {
+                    Some(clean) => text = clean,
+                    None => {
+                        log::debug!("réunion : écho retiré : {text}");
+                        return;
+                    }
+                }
+            }
+            // La phrase des autres arrive après son écho : on corrige mes
+            // phrases récentes.
+            Who::Autres => {
+                let heard = vec![text.clone()];
+                for (id, mine) in t.recent(Who::Moi, since) {
+                    let clean = super::strip_echo(&mine, &heard).unwrap_or_default();
+                    if clean != mine {
+                        t.set_text(id, clean.clone());
+                        edits.push(PageMsg::Edit { id, text: clean });
+                    }
+                }
+            }
+        }
         if who == Who::Autres && text.ends_with('?') {
             if let Ok(mut q) = self.question_at.lock() {
                 *q = Some(Instant::now());
             }
         }
-        if let Ok(mut t) = self.transcript.lock() {
-            t.push(Line {
-                who,
-                text: text.clone(),
-                at_ms,
-            });
+        let id = t.push(Line {
+            who,
+            text: text.clone(),
+            at_ms,
+        });
+        drop(t);
+        for edit in edits {
+            (self.emit)(edit);
         }
-        (self.emit)(PageMsg::Line { who, text, at_ms });
+        (self.emit)(PageMsg::Line {
+            id,
+            who,
+            text,
+            at_ms,
+        });
     }
 
     fn id(&self) -> String {

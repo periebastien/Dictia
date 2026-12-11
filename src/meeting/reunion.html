@@ -73,6 +73,9 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 @keyframes in{from{opacity:0;transform:translateY(-4px)}}
 .k.question{color:var(--them)}.k.point{color:var(--accent)}.k.idee{color:var(--green)}.k.demander{color:#FACC15}.k.oubli{color:#F472B6}.k.decision{color:var(--violet)}.k.aide,.k.reponse{color:var(--accent)}.k.resume,.k.synthese,.k.rattraper{color:var(--soft)}.k.questions{color:#FACC15}.k.actions{color:var(--violet)}
 .card.aide,.card.reponse,.card.questions,.card.rattraper,.card.synthese,.card.actions{border-color:rgba(245,158,11,.5)}
+.card .x .h{font-weight:600;color:var(--text);margin-top:8px}
+.card .x .h:first-child{margin-top:0}
+.card .x .gap{height:6px}
 .card.busy .x::after{content:" …";color:var(--muted)}
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#2A2A33;border:1px solid var(--line);padding:8px 14px;border-radius:8px;font-size:13px;max-width:90vw}
 #toast.err{border-color:var(--red);color:#FECACA}
@@ -234,10 +237,12 @@ function fill(el, m) {
   el.querySelector('.txt').textContent = m.text;
   el.querySelector('.t').textContent = m.at_ms ? hhmm(m.at_ms) : '';
 }
+const lines = {};
 function addLine(m) {
   $('empty')?.remove();
   const talk = $('talk'), stick = near(talk);
   const el = lineEl(m.who); fill(el, m);
+  if (m.id != null) lines[m.id] = el;
   const first = Object.values(partial)[0];
   first ? talk.insertBefore(el, first) : talk.appendChild(el);
   if (stick) talk.scrollTop = talk.scrollHeight;
@@ -267,9 +272,34 @@ function card(m) {
   if (m.delta) x.textContent += m.delta;
   if (m.text != null) x.textContent = m.text;
   el.classList.toggle('busy', !!m.busy);
+  // Réponse terminée : titres Markdown (« ## ») et gras lisibles.
+  if (!m.busy) pretty(x);
+}
+function pretty(x) {
+  const text = x.textContent;
+  if (!/^#{1,4} |\*\*/m.test(text)) return;
+  x.replaceChildren(...text.split('\n').map((line) => {
+    const h = line.match(/^#{1,4} (.*)$/);
+    const d = document.createElement('div');
+    if (h) { d.className = 'h'; d.textContent = h[1]; return d; }
+    if (!line.trim()) { d.className = 'gap'; return d; }
+    line.split(/(\*\*[^*]+\*\*)/).forEach((part) => {
+      if (/^\*\*[^*]+\*\*$/.test(part)) { const b = document.createElement('b'); b.textContent = part.slice(2, -2); d.append(b); }
+      else d.append(part);
+    });
+    return d;
+  }));
+}
+// Phrase corrigée après coup (écho retiré) ; vide : supprimée.
+function editLine(m) {
+  const el = lines[m.id];
+  if (!el) return;
+  if (m.text) el.querySelector('.txt').textContent = m.text;
+  else { el.remove(); delete lines[m.id]; }
 }
 function clear() {
   $('talk').innerHTML = ''; $('cards').innerHTML = '';
+  for (const k in lines) delete lines[k];
   for (const k in cards) delete cards[k];
   for (const k in partial) delete partial[k];
 }
@@ -279,6 +309,7 @@ window.reunion = { receive(m) {
     case 'state': setState(m); break;
     case 'partial': setPartial(m); break;
     case 'line': addLine(m); break;
+    case 'edit': editLine(m); break;
     case 'card': card(m); break;
     case 'busy': $('busy').textContent = m.text || ''; break;
     case 'toast': toast(m.text, false); break;

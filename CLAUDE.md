@@ -189,8 +189,10 @@ Pistes notées, non planifiées.
   - *Audio* : seuls les passages de parole sont envoyés (détection locale du
     volume, 300 ms avant le début gardées) : moins cher, et l'API reçoit
     des phrases entières. Fin de phrase après ~0,7 s de silence (ou 15 s de
-    parole continue). Conseil : un casque, sinon le micro reprend la voix
-    des autres.
+    parole continue). Sans casque, le micro reprend la voix des autres :
+    les passages de « Moi » qui répètent ce que les autres viennent de dire
+    (suites d'au moins 3 mots, dans les 20 s) sont retirés du texte. Un
+    casque reste conseillé (moins d'audio envoyé, rien de perdu).
   - *IA d'analyse* : Claude (`claude-opus-5-5`, API Messages d'Anthropic,
     réflexion `low` pour le direct, `medium` pour le compte rendu, repli
     serveur automatique si Claude décline). Clé dans `[reunion]` de
