@@ -14,12 +14,24 @@ use crate::transcription::sse::SseParser;
 use crate::transcription::standard::api_error_message;
 
 /// Styles de réécriture : identifiant, nom, étiquette courte, consigne.
-pub const STYLES: [(&str, &str, &str, &str); 4] = [
+pub const STYLES: [(&str, &str, &str, &str); 5] = [
     (
         "professionnel",
         "Professionnel",
         "Pro",
         "Réécris le texte dans un style professionnel, clair et courtois.",
+    ),
+    (
+        "message",
+        "Message (forum, e-mail)",
+        "Message",
+        "Mets en forme ce message (réponse sur un forum, e-mail, message à un client) : \
+         ajoute une salutation et une formule de politesse adaptées au destinataire et au \
+         ton, découpe en paragraphes, corrige l'orthographe, la grammaire et la ponctuation. \
+         Garde exactement le fond, les informations, le niveau de langue et le tutoiement ou \
+         le vouvoiement employés ; n'ajoute ni information ni promesse. Si le nom du \
+         destinataire est dicté, utilise-le dans la salutation. Ne signe pas d'un nom \
+         inventé. Retire les hésitations et les répétitions propres à l'oral.",
     ),
     (
         "court",
@@ -157,6 +169,46 @@ pub const TARGET_LANGUAGES: [(&str, &str); 16] = [
     ("sv", "Suédois"),
     ("uk", "Ukrainien"),
 ];
+
+impl Mode {
+    /// Mode désigné par son identifiant (`reecrire:message`, `traduire:en`,
+    /// `perso:<nom>`…) ; brut s'il est vide, inconnu ou incomplet.
+    pub fn from_id(id: &str, cfg: &TransformConfig) -> Self {
+        let Ok((mode, lang, style, custom)) = parse_mode_id(id.trim()) else {
+            return Self::Raw;
+        };
+        let mut c = cfg.clone();
+        c.mode = mode.into();
+        if let Some(lang) = lang {
+            c.target_language = lang;
+        }
+        if let Some(style) = style {
+            c.style = style.into();
+        }
+        if let Some(custom) = custom {
+            c.custom = custom;
+        }
+        Self::active(&c)
+    }
+}
+
+/// Modes proposés pour un raccourci direct : (identifiant, nom).
+pub fn choices(cfg: &TransformConfig) -> Vec<(String, String)> {
+    menu_entries(cfg)
+        .into_iter()
+        .filter_map(|e| match e {
+            MenuEntry::Item { id, label, .. } if id != "brut" => {
+                let label = if id.starts_with("traduire:") {
+                    format!("Traduire en {}", label.to_lowercase())
+                } else {
+                    label
+                };
+                Some((id, label))
+            }
+            _ => None,
+        })
+        .collect()
+}
 
 /// Ligne du menu des modes (icône de notification).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -521,6 +573,40 @@ mod tests {
             mode: mode.into(),
             ..TransformConfig::default()
         }
+    }
+
+    #[test]
+    fn modes_from_ids_and_choices() {
+        let c = TransformConfig {
+            prompts: vec![crate::config::CustomPrompt {
+                name: "Devis".into(),
+                text: "Fais un devis.".into(),
+            }],
+            ..TransformConfig::default()
+        };
+        assert_eq!(
+            Mode::from_id("reecrire:message", &c),
+            Mode::Rewrite("message")
+        );
+        assert_eq!(
+            Mode::from_id("traduire:en", &c),
+            Mode::Translate("en".into())
+        );
+        assert!(matches!(
+            Mode::from_id("perso:Devis", &c),
+            Mode::Custom { .. }
+        ));
+        assert_eq!(Mode::from_id("", &c), Mode::Raw);
+        assert_eq!(Mode::from_id("perso:Inconnu", &c), Mode::Raw);
+        assert!(Mode::Rewrite("message")
+            .system_prompt(&[])
+            .unwrap()
+            .contains("formule de politesse"));
+        let ch = choices(&c);
+        assert!(ch.contains(&("reecrire:message".into(), "Message (forum, e-mail)".into())));
+        assert!(ch.contains(&("traduire:en".into(), "Traduire en anglais".into())));
+        assert!(ch.contains(&("perso:Devis".into(), "Devis".into())));
+        assert!(!ch.iter().any(|(id, _)| id == "brut"));
     }
 
     #[test]

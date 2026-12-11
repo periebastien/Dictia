@@ -45,6 +45,8 @@ pub enum Mode {
     PushToTalk,
     /// Bascule, texte tapé tel que dicté (sans transformation par l'IA).
     Raw,
+    /// Bascule avec le mode de l'emplacement « mode direct » n° (0, 1, 2).
+    Direct(u8),
 }
 
 /// Ordre transmis au contrôleur de dictée.
@@ -55,18 +57,24 @@ pub enum Action {
     Stop,
     /// Bascule d'une dictée brute (le mode de transformation est ignoré).
     ToggleRaw,
+    /// Bascule d'une dictée avec le mode de l'emplacement direct n°.
+    ToggleDirect(u8),
     /// Abandonne la dictée en cours (rien n'est tapé).
     Cancel,
 }
 
-/// Raccourcis actifs d'après la configuration (push-to-talk et dictée
-/// brute facultatifs). Refuse deux fois le même raccourci.
-pub fn bindings(cfg: &HotkeyConfig, raw: &str) -> Result<Vec<(String, Mode)>> {
+/// Raccourcis actifs d'après la configuration (push-to-talk, dictée brute
+/// et modes directs facultatifs). Refuse deux fois le même raccourci.
+pub fn bindings(cfg: &HotkeyConfig, raw: &str, direct: &[String]) -> Result<Vec<(String, Mode)>> {
     let mut out = vec![(cfg.shortcut.trim().to_owned(), Mode::Toggle)];
-    for (shortcut, mode) in [
+    let mut optional = vec![
         (cfg.push_to_talk.trim(), Mode::PushToTalk),
         (raw.trim(), Mode::Raw),
-    ] {
+    ];
+    for (i, shortcut) in direct.iter().enumerate() {
+        optional.push((shortcut.trim(), Mode::Direct(i as u8)));
+    }
+    for (shortcut, mode) in optional {
         if shortcut.is_empty() {
             continue;
         }
@@ -115,6 +123,7 @@ impl Binding {
             Mode::Toggle => Action::Toggle,
             Mode::PushToTalk => Action::Start,
             Mode::Raw => Action::ToggleRaw,
+            Mode::Direct(i) => Action::ToggleDirect(i),
         })
     }
 
@@ -304,7 +313,7 @@ mod tests {
 
     #[test]
     fn bindings_from_config() {
-        let both = bindings(&cfg("Ctrl+Alt+Espace", " Alt+Maj+Espace "), "").unwrap();
+        let both = bindings(&cfg("Ctrl+Alt+Espace", " Alt+Maj+Espace "), "", &[]).unwrap();
         assert_eq!(
             both,
             [
@@ -312,12 +321,31 @@ mod tests {
                 ("Alt+Maj+Espace".to_owned(), Mode::PushToTalk)
             ]
         );
-        assert_eq!(bindings(&cfg("Ctrl+Alt+Espace", ""), "").unwrap().len(), 1);
-        assert!(bindings(&cfg("Ctrl+Alt+Espace", "ctrl+alt+space"), "").is_err());
-        let all = bindings(&cfg("Ctrl+Alt+Espace", "Alt+Maj+Espace"), "Ctrl+Alt+T").unwrap();
+        assert_eq!(
+            bindings(&cfg("Ctrl+Alt+Espace", ""), "", &[])
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(bindings(&cfg("Ctrl+Alt+Espace", "ctrl+alt+space"), "", &[]).is_err());
+        let all = bindings(&cfg("Ctrl+Alt+Espace", "Alt+Maj+Espace"), "Ctrl+Alt+T", &[]).unwrap();
         assert_eq!(all[2], ("Ctrl+Alt+T".to_owned(), Mode::Raw));
-        assert!(bindings(&cfg("Ctrl+Alt+Espace", ""), "Ctrl+Alt+Espace").is_err());
-        assert!(bindings(&cfg("Ctrl+Alt+Espace", "Ctrl+Alt+T"), "ctrl+alt+t").is_err());
+        assert!(bindings(&cfg("Ctrl+Alt+Espace", ""), "Ctrl+Alt+Espace", &[]).is_err());
+        assert!(bindings(&cfg("Ctrl+Alt+Espace", "Ctrl+Alt+T"), "ctrl+alt+t", &[]).is_err());
+        let direct = [
+            "Ctrl+Alt+F1".to_owned(),
+            String::new(),
+            "Ctrl+Alt+F3".to_owned(),
+        ];
+        let with = bindings(&cfg("Ctrl+Alt+Espace", ""), "Ctrl+Alt+T", &direct).unwrap();
+        assert_eq!(with.len(), 4);
+        assert_eq!(with[2], ("Ctrl+Alt+F1".to_owned(), Mode::Direct(0)));
+        assert_eq!(with[3], ("Ctrl+Alt+F3".to_owned(), Mode::Direct(2)));
+        assert!(bindings(&cfg("Ctrl+Alt+Espace", ""), "Ctrl+Alt+F1", &direct).is_err());
+        assert_eq!(
+            Binding::new(Mode::Direct(1)).on_pressed(),
+            Some(Action::ToggleDirect(1))
+        );
     }
 
     #[test]

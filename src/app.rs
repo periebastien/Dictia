@@ -142,9 +142,23 @@ pub fn run() -> Result<()> {
         let _ = actions_tx.send(action);
     })?;
     let mut startup_tab = needs_key.then_some(Tab::Reglages);
-    match hotkey::bindings(&config.hotkey, &config.transform.shortcut)
-        .and_then(|b| hotkeys.replace(&b))
-    {
+    let all = hotkey::bindings(
+        &config.hotkey,
+        &config.transform.shortcut,
+        &config.transform.direct_bindings(),
+    )
+    .and_then(|b| hotkeys.replace(&b));
+    // Un raccourci « mode direct » déjà pris par un autre programme ne doit
+    // pas empêcher la dictée : on réessaie sans eux.
+    let registered = all.or_else(|e| {
+        let without = hotkey::bindings(&config.hotkey, &config.transform.shortcut, &[])
+            .and_then(|b| hotkeys.replace(&b));
+        if without.is_ok() {
+            log::warn!("raccourcis « mode direct » non activés : {e:#}");
+        }
+        without
+    });
+    match registered {
         Ok(()) => log::info!("prêt : {} pour dicter", hotkey::describe(&config.hotkey)),
         Err(e) => {
             log::error!("{e:#}");
@@ -587,10 +601,18 @@ impl MainLoop {
 
         if matches!(
             change,
-            Change::Shortcut { .. } | Change::PushToTalk { .. } | Change::TransformShortcut { .. }
+            Change::Shortcut { .. }
+                | Change::PushToTalk { .. }
+                | Change::TransformShortcut { .. }
+                | Change::DirectShortcut { .. }
+                | Change::DirectMode { .. }
         ) {
-            if let Err(e) = hotkey::bindings(&config.hotkey, &config.transform.shortcut)
-                .and_then(|b| self.hotkeys.replace(&b))
+            if let Err(e) = hotkey::bindings(
+                &config.hotkey,
+                &config.transform.shortcut,
+                &config.transform.direct_bindings(),
+            )
+            .and_then(|b| self.hotkeys.replace(&b))
             {
                 let _ = fs::write(&path, &old_text);
                 return Err(e);

@@ -180,6 +180,22 @@ pub struct TransformView {
     pub all_languages: Vec<LanguageView>,
     pub styles: Vec<StyleView>,
     pub prompts: Vec<CustomPrompt>,
+    /// Raccourcis « mode direct ».
+    pub direct: Vec<DirectView>,
+    /// Modes proposés pour ces raccourcis.
+    pub choices: Vec<ChoiceView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DirectView {
+    pub shortcut: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChoiceView {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -224,6 +240,15 @@ impl TransformView {
                 .map(|&(id, name, label, _)| StyleView { id, name, label })
                 .collect(),
             prompts: t.prompts.clone(),
+            direct: t
+                .direct()
+                .into_iter()
+                .map(|(shortcut, mode)| DirectView { shortcut, mode })
+                .collect(),
+            choices: transform::choices(t)
+                .into_iter()
+                .map(|(id, label)| ChoiceView { id, label })
+                .collect(),
         }
     }
 
@@ -612,6 +637,8 @@ mod tests {
             "cmd: 'open_folder'",
             "cmd: 'compact'",
             "cmd: 'open_meeting'",
+            "kind: 'direct_mode'",
+            "kind: 'direct_shortcut'",
             "cmd: 'compact_menu'",
             "cmd: 'dictate'",
             "cmd: 'cancel_dictation'",

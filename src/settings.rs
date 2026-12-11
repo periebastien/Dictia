@@ -150,6 +150,17 @@ pub enum Change {
     TransformShortcut {
         value: String,
     },
+    /// Raccourci d'un emplacement « mode direct » (vide : désactivé).
+    DirectShortcut {
+        slot: usize,
+        value: String,
+    },
+    /// Mode d'un emplacement « mode direct » (`reecrire:message`… ; vide :
+    /// désactivé).
+    DirectMode {
+        slot: usize,
+        value: String,
+    },
     /// IA de transformation : `openai` ou `mistral`.
     TransformProvider {
         value: String,
@@ -286,7 +297,11 @@ pub fn apply_config_change(text: &str, current: &Config, change: &Change) -> Res
                 hk.push_to_talk = v.trim().to_owned();
                 "push_to_talk"
             };
-            hotkey::bindings(&hk, &current.transform.shortcut)?;
+            hotkey::bindings(
+                &hk,
+                &current.transform.shortcut,
+                &current.transform.direct_bindings(),
+            )?;
             table(&mut doc, "hotkey")[key] = value(v.trim());
         }
         Change::Indicator { value: v } => table(&mut doc, "indicator")["enabled"] = value(*v),
@@ -315,8 +330,38 @@ pub fn apply_config_change(text: &str, current: &Config, change: &Change) -> Res
             table(&mut doc, "ui")["accent"] = value(v.as_str());
         }
         Change::TransformShortcut { value: v } => {
-            hotkey::bindings(&current.hotkey, v)?;
+            hotkey::bindings(&current.hotkey, v, &current.transform.direct_bindings())?;
             table(&mut doc, "transform")["shortcut"] = value(v.trim());
+        }
+        Change::DirectShortcut { slot, value: v } | Change::DirectMode { slot, value: v } => {
+            if *slot >= crate::config::DIRECT_SLOTS {
+                bail!("emplacement inconnu : {slot}");
+            }
+            let mut slots = current.transform.direct();
+            let shortcut = matches!(change, Change::DirectShortcut { .. });
+            if shortcut {
+                slots[*slot].0 = v.trim().to_owned();
+            } else {
+                let m = v.trim();
+                if !m.is_empty() {
+                    transform::parse_mode_id(m)?;
+                }
+                slots[*slot].1 = m.to_owned();
+            }
+            let mut t = current.transform.clone();
+            t.direct_shortcuts = slots.iter().map(|s| s.0.clone()).collect();
+            t.direct_modes = slots.iter().map(|s| s.1.clone()).collect();
+            hotkey::bindings(&current.hotkey, &t.shortcut, &t.direct_bindings())?;
+            let list = |v: &Vec<String>| {
+                let mut a = Array::new();
+                for x in v {
+                    a.push(x.as_str());
+                }
+                value(a)
+            };
+            let section = table(&mut doc, "transform");
+            section["direct_shortcuts"] = list(&t.direct_shortcuts);
+            section["direct_modes"] = list(&t.direct_modes);
         }
         Change::TransformProvider { value: v } => {
             let p = parse_provider(v)?;
@@ -478,6 +523,53 @@ mod tests {
             "commentaires perdus"
         );
         Config::parse(&text)
+    }
+
+    #[test]
+    fn direct_shortcut_changes() {
+        let t = apply(Change::DirectMode {
+            slot: 2,
+            value: "reecrire:amical".into(),
+        })
+        .unwrap()
+        .transform;
+        assert_eq!(
+            t.direct()[2],
+            ("Ctrl+Alt+F3".into(), "reecrire:amical".into())
+        );
+        assert_eq!(t.direct()[0].1, "reecrire:message");
+        let t = apply(Change::DirectShortcut {
+            slot: 0,
+            value: "Ctrl+Maj+F9".into(),
+        })
+        .unwrap()
+        .transform;
+        assert_eq!(t.direct()[0].0, "Ctrl+Maj+F9");
+        // Déjà pris par la bascule, mode inconnu, emplacement inexistant.
+        assert!(apply(Change::DirectShortcut {
+            slot: 1,
+            value: "Ctrl+Alt+Espace".into()
+        })
+        .is_err());
+        assert!(apply(Change::DirectMode {
+            slot: 0,
+            value: "voler".into()
+        })
+        .is_err());
+        assert!(apply(Change::DirectMode {
+            slot: 3,
+            value: String::new()
+        })
+        .is_err());
+        let parsed: Change =
+            serde_json::from_str(r#"{"kind":"direct_mode","slot":1,"value":""}"#).unwrap();
+        assert_eq!(
+            parsed,
+            Change::DirectMode {
+                slot: 1,
+                value: String::new()
+            }
+        );
     }
 
     #[test]

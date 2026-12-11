@@ -470,7 +470,11 @@ impl Controller {
         let target = platform::typing_target();
         // Le mode de transformation vaut pour toutes les dictées, sauf le
         // raccourci « dicter en brut ».
-        let transform = (mode != MODE_RAW).then(|| self.transform_plan()).flatten();
+        let transform = if mode == MODE_RAW {
+            None
+        } else {
+            self.transform_plan(dictation::direct_slot(mode))
+        };
         if let Some(plan) = &transform {
             let transformer = Arc::clone(&plan.transformer);
             tokio::spawn(async move { transformer.warm_up().await });
@@ -532,11 +536,16 @@ impl Controller {
         }
     }
 
-    /// Transformation du mode actif ; aucune en mode brut. Sans clé pour
-    /// l'IA choisie, la dictée reste brute et le problème est signalé.
-    fn transform_plan(&self) -> Option<TransformPlan> {
+    /// Transformation du mode actif, ou de l'emplacement « mode direct »
+    /// `direct` ; aucune en mode brut. Sans clé pour l'IA choisie, la dictée
+    /// reste brute et le problème est signalé.
+    fn transform_plan(&self, direct: Option<usize>) -> Option<TransformPlan> {
         let shared = self.shared.read().ok()?;
-        let mode = transform::Mode::active(&shared.config.transform);
+        let t = &shared.config.transform;
+        let mode = match direct {
+            Some(slot) => transform::Mode::from_id(&t.direct()[slot].1, t),
+            None => transform::Mode::active(t),
+        };
         let system = mode.system_prompt(shared.vocab.terms())?;
         let Some(transformer) = shared.transformer.clone() else {
             self.status.report(format!(

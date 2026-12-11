@@ -127,6 +127,11 @@ accent = "#F59E0B"
 # Raccourci « dicter en brut » : tape le texte tel que dicté, sans tenir
 # compte du mode (vide : désactivé).
 shortcut = "Ctrl+Alt+T"
+# Raccourcis « mode direct » : chacun dicte avec son propre mode, sans
+# changer le mode actif (vide : désactivé). Modes : "reecrire:message",
+# "traduire:en", "perso:<nom>"…
+direct_shortcuts = ["Ctrl+Alt+F1", "Ctrl+Alt+F2", "Ctrl+Alt+F3"]
+direct_modes = ["reecrire:message", "traduire:en", ""]
 # IA utilisée : "openai" ou "mistral" (avec la clé de ce fournisseur).
 provider = "openai"
 openai_model = "gpt-5.4-mini"
@@ -280,6 +285,8 @@ impl ReunionConfig {
 #[serde(default)]
 pub struct TransformConfig {
     pub shortcut: String,
+    pub direct_shortcuts: Vec<String>,
+    pub direct_modes: Vec<String>,
     pub provider: String,
     pub openai_model: String,
     pub mistral_model: String,
@@ -295,6 +302,8 @@ impl Default for TransformConfig {
     fn default() -> Self {
         Self {
             shortcut: "Ctrl+Alt+T".into(),
+            direct_shortcuts: DEFAULT_DIRECT_SHORTCUTS.map(String::from).to_vec(),
+            direct_modes: DEFAULT_DIRECT_MODES.map(String::from).to_vec(),
             provider: "openai".into(),
             openai_model: "gpt-5.4-mini".into(),
             mistral_model: "mistral-small-latest".into(),
@@ -308,6 +317,12 @@ impl Default for TransformConfig {
     }
 }
 
+/// Nombre de raccourcis « mode direct ».
+pub const DIRECT_SLOTS: usize = 3;
+pub const DEFAULT_DIRECT_SHORTCUTS: [&str; DIRECT_SLOTS] =
+    ["Ctrl+Alt+F1", "Ctrl+Alt+F2", "Ctrl+Alt+F3"];
+pub const DEFAULT_DIRECT_MODES: [&str; DIRECT_SLOTS] = ["reecrire:message", "traduire:en", ""];
+
 /// Consigne personnalisée de transformation.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct CustomPrompt {
@@ -316,6 +331,31 @@ pub struct CustomPrompt {
 }
 
 impl TransformConfig {
+    /// Raccourci et mode de chaque emplacement « mode direct » (vides si
+    /// non réglés).
+    pub fn direct(&self) -> [(String, String); DIRECT_SLOTS] {
+        std::array::from_fn(|i| {
+            (
+                self.direct_shortcuts
+                    .get(i)
+                    .map_or("", |s| s.trim())
+                    .to_owned(),
+                self.direct_modes.get(i).map_or("", |s| s.trim()).to_owned(),
+            )
+        })
+    }
+
+    /// Raccourcis « mode direct » à enregistrer : ceux qui ont un mode.
+    pub fn direct_bindings(&self) -> [String; DIRECT_SLOTS] {
+        self.direct().map(|(shortcut, mode)| {
+            if mode.is_empty() || mode == "brut" {
+                String::new()
+            } else {
+                shortcut
+            }
+        })
+    }
+
     /// IA de transformation (OpenAI si la valeur est inconnue ; jamais le
     /// serveur local, qui ne sert qu'à la transcription).
     pub fn provider(&self) -> Provider {

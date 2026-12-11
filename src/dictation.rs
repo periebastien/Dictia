@@ -34,6 +34,13 @@ pub const MODE_TOGGLE: &str = "Bascule";
 pub const MODE_HOLD: &str = "Maintien";
 /// Dictée tapée telle quelle, quel que soit le mode de transformation.
 pub const MODE_RAW: &str = "Brut";
+/// Dictées des raccourcis « mode direct » (mode de l'emplacement n°).
+pub const MODE_DIRECT: [&str; 3] = ["Direct 1", "Direct 2", "Direct 3"];
+
+/// Emplacement « mode direct » d'une dictée, s'il y en a un.
+pub fn direct_slot(mode: &str) -> Option<usize> {
+    MODE_DIRECT.iter().position(|m| *m == mode)
+}
 
 /// Réaction à une action du raccourci.
 pub fn on_action(phase: Phase, action: Action, tail: Duration) -> (Phase, Effect) {
@@ -42,11 +49,15 @@ pub fn on_action(phase: Phase, action: Action, tail: Duration) -> (Phase, Effect
     match (phase, action) {
         (Idle, Toggle) => (Recording, Effect::Start(MODE_TOGGLE)),
         (Idle, ToggleRaw) => (Recording, Effect::Start(MODE_RAW)),
+        (Idle, ToggleDirect(i)) => match MODE_DIRECT.get(usize::from(i)) {
+            Some(mode) => (Recording, Effect::Start(mode)),
+            None => (Idle, Effect::Nothing),
+        },
         (Idle, Start) => (Recording, Effect::Start(MODE_HOLD)),
         (Idle, Stop | Cancel) => (Idle, Effect::Nothing),
         (Recording | Ending, Cancel) => (Idle, Effect::Cancel),
         // Un second appui en mode bascule est délibéré : arrêt immédiat.
-        (Recording | Ending, Toggle | ToggleRaw) => (Idle, Effect::Stop),
+        (Recording | Ending, Toggle | ToggleRaw | ToggleDirect(_)) => (Idle, Effect::Stop),
         (Recording, Stop) if tail.is_zero() => (Idle, Effect::Stop),
         (Recording, Stop) => (Ending, Effect::StopAfter(tail)),
         (Recording, Start) => (Recording, Effect::Nothing),
@@ -115,6 +126,22 @@ mod tests {
         assert_eq!(
             on_action(Phase::Ending, Action::Toggle, TAIL),
             (Phase::Idle, Effect::Stop)
+        );
+    }
+
+    #[test]
+    fn direct_toggles_start_with_their_slot() {
+        let (p, e) = on_action(Phase::Idle, Action::ToggleDirect(1), TAIL);
+        assert_eq!((p, e), (Phase::Recording, Effect::Start(MODE_DIRECT[1])));
+        assert_eq!(direct_slot(MODE_DIRECT[1]), Some(1));
+        assert_eq!(direct_slot(MODE_RAW), None);
+        assert_eq!(
+            on_action(p, Action::ToggleDirect(1), TAIL),
+            (Phase::Idle, Effect::Stop)
+        );
+        assert_eq!(
+            on_action(Phase::Idle, Action::ToggleDirect(9), TAIL),
+            (Phase::Idle, Effect::Nothing)
         );
     }
 
