@@ -793,10 +793,13 @@ mod tests {
     }
 
     fn sample_vault() -> PathBuf {
+        // Un dossier par appel : les tests tournent en parallèle.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!(
-            "dictia-coffre-{}-{}",
+            "dictia-coffre-{}-{}-{}",
             std::process::id(),
-            super::super::now_ms()
+            super::super::now_ms(),
+            N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
         let w = |rel: &str, text: &str| {
             let p = root.join(rel);
