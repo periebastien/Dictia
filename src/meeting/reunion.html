@@ -83,6 +83,8 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 .ctx{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--soft);background:var(--chip);border-radius:999px;padding:3px 4px 3px 12px;max-width:420px}
 .ctx b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ctx button{height:24px;padding:0 10px;font-size:12px;border-radius:999px}
+.dest{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--soft);white-space:nowrap}
+.dest select{height:28px;max-width:220px;border-radius:8px;border:1px solid var(--line);background:var(--chip);color:var(--text);font:inherit;font-size:13px;padding:0 6px}
 #prep{position:fixed;inset:0;background:rgba(10,10,14,.72);display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
 #prep[hidden]{display:none}
 .pp{width:min(760px,100%);max-height:calc(100vh - 32px);overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:22px 24px;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
@@ -131,9 +133,10 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
   <span id="timer">00:00</span>
   <div class="src"><span id="src-me">Mon micro</span><span id="src-them">Son du PC</span></div>
   <span class="ctx" id="ctx" hidden><span>Contexte :</span><b id="ctxtxt"></b><button id="ctxedit">Modifier</button></span>
+  <label class="dest" id="destwrap" hidden title="Le compte rendu sera enregistré dans le dossier de ce client, dans votre coffre">Ranger dans <select id="dest"></select></label>
   <span class="grow"></span>
   <span class="sample" id="sample" hidden>Conversation d'exemple</span>
-  <button id="folder" title="Ouvrir le dossier des comptes rendus">Comptes rendus</button>
+  <button id="folder" title="Ouvrir le dossier où sera rangé le compte rendu">Comptes rendus</button>
   <button id="toggle" class="primary">Démarrer</button>
 </header>
 
@@ -173,6 +176,11 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
     <div class="read" id="read"></div>
     <details class="setup" id="setup">
       <summary>Connexions <span id="setupsum"></span></summary>
+      <div class="sblock" id="sdir">
+        <b>Coffre sur ce PC</b>
+        <span id="dirtext">Dossier de votre coffre Obsidian. Les comptes rendus sont rangés dans le dossier du client, sous « reunions ».</span>
+        <form id="dirform"><input class="field" id="dir" autocomplete="off" placeholder="C:\Users\…\coffre"><button type="submit">Enregistrer</button></form>
+      </div>
       <div class="sblock" id="sgithub">
         <b>Coffre (dépôt GitHub)</b>
         <span>Nom du dépôt et clé GitHub en lecture seule (Contents : Read-only, sur ce dépôt). La clé reste sur ce PC. <a href="#" data-link="github_token">Créer la clé sur GitHub</a></span>
@@ -196,7 +204,7 @@ const $ = (id) => document.getElementById(id);
 const live = !!(window.ipc && window.ipc.postMessage);
 const send = (m) => { if (live) window.ipc.postMessage(JSON.stringify(m)); };
 const KINDS = {questions:'Questions à poser',rattraper:'La dernière minute',synthese:'Résumé jusqu\'ici',actions:'Actions à faire',question:'Question posée',point:'Point important',idee:'Idée',demander:'À lui demander',oubli:'Point oublié',decision:'Décision / action',aide:'Aide-moi',reponse:'Réponse',resume:'Compte rendu'};
-let running = false, started = 0, tick = null;
+let running = false, started = 0, tick = null, destManual = false;
 const partial = {};
 const cards = {};
 
@@ -213,6 +221,7 @@ function clock() {
   $('timer').textContent = (h ? h + ':' : '') + String(m).padStart(2,'0') + ':' + String(x).padStart(2,'0');
 }
 function setState(s) {
+  const was = running;
   running = s.running; started = s.started_ms || Date.now();
   if (s.accent) document.documentElement.style.setProperty('--accent', s.accent);
   // Couleurs des interlocuteurs toujours distinctes : bleu réservé aux autres.
@@ -221,6 +230,7 @@ function setState(s) {
   $('toggle').textContent = running ? 'Arrêter' : 'Démarrer';
   $('toggle').className = running ? 'stop' : 'primary';
   $('toggle').disabled = !!s.finishing;
+  if (was && !running) destManual = false;
   $('src-me').className = s.me ? 'ok' : '';
   $('src-them').className = s.them ? 'ok' : '';
   $('key').hidden = !s.need_key;
@@ -412,6 +422,10 @@ function renderSetup() {
   vs.hidden = !vs.textContent;
   const needVault = !CAT.ready && !CAT.folder;
   $('sgithub').hidden = !!CAT.folder;
+  if (document.activeElement !== $('dir')) $('dir').value = CAT.folder || '';
+  $('dirtext').textContent = CAT.folder
+    ? (CAT.folder_auto ? 'Coffre Obsidian trouvé sur ce PC. ' : '') + 'Les comptes rendus sont rangés dans le dossier du client choisi, sous « reunions ».'
+    : 'Indiquez le dossier de votre coffre Obsidian : les comptes rendus seront rangés dans le dossier du client.';
   if (!$('ghrepo').value && CAT.repo) $('ghrepo').value = CAT.repo;
   $('ghtoken').placeholder = CAT.has_token ? 'Clé enregistrée (en saisir une autre pour la remplacer)' : 'github_pat_…';
   const g = CAT.google;
@@ -480,7 +494,8 @@ function go(withContext) {
   const sel = withContext ? selection() : {clients:[], projets:[]};
   const ids = withContext ? [...skip] : [];
   closePrep();
-  if (live) { send({cmd: running ? 'set_context' : 'start', ...sel, skip: ids}); return; }
+  if (!destManual) setDest(firstClient(sel));
+  if (live) { send({cmd: running ? 'set_context' : 'start', ...sel, skip: ids}); if (destManual) send({cmd:'set_dest', client:$('dest').value}); return; }
   setContextLabel(withContext ? contextLabel() : '');
   if (!running) demo();
 }
@@ -504,20 +519,43 @@ $('gform').onsubmit = (e) => {
   send({cmd:'set_reunion', field:'google_client_secret', value:secret});
   $('gsecret').value = '';
 };
+$('dirform').onsubmit = (e) => {
+  e.preventDefault();
+  const dir = $('dir').value.trim();
+  if (dir !== (CAT.folder_auto ? '' : CAT.folder)) send({cmd:'set_reunion', field:'coffre_dossier', value:dir});
+};
+// « Ranger dans » : client dont le dossier reçoit le compte rendu. Suit le
+// client choisi pour la réunion, sauf si on le change à la main.
+function firstClient(sel) {
+  const c = sel.clients.find((s) => cl(s));
+  if (c) return c;
+  for (const p of sel.projets) { const o = (pr(p)?.clients || []).find((s) => cl(s)); if (o) return o; }
+  return '';
+}
+function fillDest() {
+  const d = $('dest'), keep = d.value;
+  d.innerHTML = '';
+  const o = document.createElement('option'); o.value = ''; o.textContent = 'Aucun client'; d.appendChild(o);
+  CAT.clients.forEach((c) => { const e = document.createElement('option'); e.value = c.slug; e.textContent = c.nom; d.appendChild(e); });
+  d.value = cl(keep) ? keep : '';
+  $('destwrap').hidden = !(CAT.local && CAT.clients.length);
+}
+function setDest(slug) { $('dest').value = cl(slug) ? slug : ''; }
+$('dest').onchange = () => { destManual = true; send({cmd:'set_dest', client:$('dest').value}); };
 $('glogin').onclick = () => send({cmd:'google_login'});
 document.addEventListener('click', (e) => { const a = e.target.closest('[data-link]'); if (a) { e.preventDefault(); send({cmd:'link', name:a.dataset.link}); } });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('prep').hidden) closePrep(); });
 const receiveBase = window.reunion.receive;
 window.reunion.receive = (m) => {
   switch (m.type) {
-    case 'catalog': CAT = m.data; picked.splice(0, picked.length, ...picked.filter((p) => p.kind === 'client' ? cl(p.id) : pr(p.id))); if (!$('prep').hidden) (picked.length ? changed() : renderPrep()); break;
+    case 'catalog': CAT = m.data; fillDest(); picked.splice(0, picked.length, ...picked.filter((p) => p.kind === 'client' ? cl(p.id) : pr(p.id))); if (!$('prep').hidden) (picked.length ? changed() : renderPrep()); break;
     case 'preview': PREVIEW = m.data; if (!$('prep').hidden) renderPrep(); break;
     case 'context': setContextLabel(m.label); break;
     default: receiveBase(m);
   }
 };
 if (!live) {
-  CAT = {...CAT, ...DEMO, ready:true, google:'ok', repo:'exemple/coffre', has_token:true};
+  CAT = {...CAT, ...DEMO, ready:true, google:'ok', repo:'exemple/coffre', has_token:true, local:true, folder:'C:\\Users\\Bastien\\coffre', folder_auto:true}; fillDest();
   pick('client','boulangerie-martin'); pick('projet','martin-boutique');
   demo(); setContextLabel(contextLabel()); openPrep();
 }

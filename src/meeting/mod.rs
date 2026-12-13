@@ -28,7 +28,8 @@ pub const HTML: &str = include_str!("reunion.html");
 /// Taille de la fenêtre à l'ouverture (px logiques).
 pub const WIDTH: u32 = 1180;
 pub const HEIGHT: u32 = 760;
-/// Dossier des comptes rendus, dans `%APPDATA%\Dictia\`.
+/// Dossier des comptes rendus, dans `%APPDATA%\Dictia\`, quand le coffre
+/// n'est pas sur ce PC.
 pub const FOLDER: &str = "reunions";
 
 /// Qui parle : mon micro, ou le son du PC (mes interlocuteurs).
@@ -188,6 +189,12 @@ pub enum PageCmd {
         kind: String,
     },
     OpenFolder,
+    /// Client dans le dossier duquel ranger le compte rendu (vide : racine
+    /// du coffre).
+    SetDest {
+        #[serde(default)]
+        client: String,
+    },
     SetKey {
         key: String,
     },

@@ -107,6 +107,10 @@ pub struct MeetingHost {
     /// Numéro du dossier de réunion en cours (un changement annule la
     /// lecture des tableaux du précédent).
     context_gen: Arc<AtomicU64>,
+    /// Client choisi pour ranger le compte rendu (`Some("")` : aucun).
+    dest: Option<String>,
+    /// Client de la réunion en cours, d'après le dossier choisi.
+    context_client: Option<String>,
 }
 
 impl MeetingHost {
@@ -137,6 +141,8 @@ impl MeetingHost {
             catalog_dirty: Arc::default(),
             pending: Arc::default(),
             context_gen: Arc::default(),
+            dest: None,
+            context_client: None,
         }
     }
 
@@ -220,6 +226,8 @@ impl MeetingHost {
                     if self.active.is_none() && !self.finishing.load(Ordering::SeqCst) {
                         self.start(shared);
                         if self.active.is_some() {
+                            self.dest = None;
+                            self.context_client = self.first_client(&clients, &projets);
                             self.apply_context(shared, &clients, &projets, &skip);
                         }
                     }
@@ -230,6 +238,7 @@ impl MeetingHost {
                     skip,
                 } => {
                     if self.active.is_some() {
+                        self.context_client = self.first_client(&clients, &projets);
                         self.apply_context(shared, &clients, &projets, &skip);
                     }
                 }
@@ -253,8 +262,9 @@ impl MeetingHost {
                 PageCmd::Help => self.with_meeting(|m| m.help()),
                 PageCmd::Ask { text } => self.with_meeting(|m| m.ask(text)),
                 PageCmd::Quick { kind } => self.with_meeting(|m| m.quick(&kind)),
+                PageCmd::SetDest { client } => self.dest = Some(client),
                 PageCmd::OpenFolder => {
-                    let folder = self.dir.join(FOLDER);
+                    let folder = self.meeting_folder();
                     let _ = std::fs::create_dir_all(&folder);
                     requests.push(Request::OpenFolder(folder));
                 }
@@ -318,7 +328,13 @@ impl MeetingHost {
         data["syncing"] = syncing.into();
         data["ready"] = vault.is_some().into();
         data["repo"] = reunion.coffre.trim().into();
-        data["folder"] = reunion.coffre_dossier.trim().into();
+        let folder = self.local_folder(&reunion);
+        data["folder"] = folder
+            .as_ref()
+            .map_or(String::new(), |f| f.display().to_string())
+            .into();
+        data["folder_auto"] = (reunion.coffre_dossier.trim().is_empty() && folder.is_some()).into();
+        data["local"] = vault.as_ref().is_some_and(|v| self.is_local(v)).into();
         data["has_token"] = reunion.github_token(config::process_env).is_some().into();
         data["google"] = google.into();
         data["running"] = self.active.is_some().into();
@@ -343,7 +359,10 @@ impl MeetingHost {
             state.syncing = true;
             state.status = "Lecture du coffre…".into();
         }
-        let folder = reunion.coffre_dossier.trim().to_owned();
+        let folder = self
+            .local_folder(&reunion)
+            .map(|f| f.display().to_string())
+            .unwrap_or_default();
         let repo = reunion.coffre.trim().to_owned();
         let token = reunion.github_token(config::process_env);
         let excluded = reunion.excluded();
@@ -415,6 +434,53 @@ impl MeetingHost {
             catalog_dirty.store(true, Ordering::SeqCst);
             platform::post_wake(main_thread);
         });
+    }
+
+    /// Coffre sur ce PC : dossier réglé, sinon coffre Obsidian détecté.
+    fn local_folder(&self, reunion: &ReunionConfig) -> Option<PathBuf> {
+        let set = reunion.coffre_dossier.trim();
+        if !set.is_empty() {
+            return Some(PathBuf::from(set));
+        }
+        let obsidian = self.dir.parent()?.join("obsidian").join("obsidian.json");
+        vault::detect_obsidian(&obsidian)
+    }
+
+    /// Vrai si le coffre lu est sur ce PC (pas la copie GitHub).
+    fn is_local(&self, vault: &Vault) -> bool {
+        vault.root != self.dir.join(VAULT_CACHE)
+    }
+
+    /// Premier client du dossier choisi (ou client du premier projet).
+    fn first_client(&self, clients: &[String], projets: &[String]) -> Option<String> {
+        let vault = self.current_vault()?;
+        clients
+            .iter()
+            .find(|c| vault.client(c).is_some())
+            .cloned()
+            .or_else(|| {
+                projets
+                    .iter()
+                    .filter_map(|p| vault.project(p))
+                    .flat_map(|p| p.clients.iter())
+                    .find(|c| vault.client(c).is_some())
+                    .cloned()
+            })
+    }
+
+    /// Dossier du compte rendu : celui du client dans le coffre de ce PC,
+    /// sinon `%APPDATA%\Dictia\reunions`.
+    fn meeting_folder(&self) -> PathBuf {
+        match self.current_vault().filter(|v| self.is_local(v)) {
+            Some(vault) => {
+                let client = match &self.dest {
+                    Some(d) => Some(d.as_str()).filter(|d| !d.is_empty()),
+                    None => self.context_client.as_deref(),
+                };
+                vault.meeting_folder(client)
+            }
+            None => self.dir.join(FOLDER),
+        }
     }
 
     fn current_vault(&self) -> Option<Arc<Vault>> {
@@ -759,7 +825,7 @@ impl MeetingHost {
         let main_thread = self.main_thread;
         active
             .meeting
-            .stop(self.dir.join(FOLDER), platform::local_stamp(), move || {
+            .stop(self.meeting_folder(), platform::local_stamp(), move || {
                 finishing.store(false, Ordering::SeqCst);
                 dirty.store(true, Ordering::SeqCst);
                 emit(PageMsg::Busy {
