@@ -142,6 +142,9 @@ pub struct Project {
     pub nom: String,
     pub statut: String,
     pub clients: Vec<String>,
+    /// Dossier sous `projets/` : `clients`, `idees`, `internes`,
+    /// `maintenance`…
+    pub dossier: String,
     #[serde(skip)]
     pub tableaux: Vec<String>,
     #[serde(skip)]
@@ -326,6 +329,12 @@ impl Vault {
                         slug,
                         statut: get(&fields, "statut"),
                         clients: fields.get("client").map(Field::values).unwrap_or_default(),
+                        dossier: rel
+                            .components()
+                            .nth(1)
+                            .filter(|_| rel.components().count() > 2)
+                            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                            .unwrap_or_default(),
                         tableaux: fields
                             .get("tableaux")
                             .map(Field::values)
@@ -798,6 +807,7 @@ mod tests {
         );
         assert_eq!(vault.meeting_folder(Some("inconnu")), root.join("reunions"));
         assert_eq!(vault.meeting_folder(None), root.join("reunions"));
+        assert_eq!(vault.project("boutique").unwrap().dossier, "clients");
         let _ = std::fs::remove_dir_all(root);
     }
 

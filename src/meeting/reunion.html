@@ -387,7 +387,8 @@ const DEMO = {
     {slug:'camping-les-pins', nom:'Camping Les Pins', statut:'dormant', contacts:['Julien Roux'], docs:[], msgs:0},
   ],
   projets:[
-    {slug:'martin-site', nom:'Site vitrine', statut:'livre', clients:['boulangerie-martin'], sheets:1},
+    {slug:'martin-site', nom:'Site vitrine', statut:'livre', clients:['boulangerie-martin'], sheets:1, dossier:'clients'},
+    {slug:'martin-seo', nom:'Référencement', statut:'en-cours', clients:['boulangerie-martin'], sheets:0, dossier:'maintenance'},
     {slug:'martin-boutique', nom:'Boutique en ligne', statut:'en-cours', clients:['boulangerie-martin'], sheets:2},
     {slug:'durand-maintenance', nom:'Maintenance WordPress', statut:'en-cours', clients:['atelier-durand'], sheets:1},
     {slug:'leroy-refonte', nom:'Refonte du site', statut:'cadrage', clients:['cabinet-leroy'], sheets:0},
@@ -523,6 +524,7 @@ $('gform').onsubmit = (e) => {
 };
 // ---- Client et projets (barre du haut) ----
 const DONE = ['livre','abandonne','termine'];
+let showMore = false;
 const pickedClient = () => picked.find((p) => p.kind === 'client')?.id || '';
 function fillPick() {
   const sel = $('client'), cur = pickedClient();
@@ -537,7 +539,13 @@ function fillPick() {
 function renderProjs() {
   const c = pickedClient(), box = $('projs');
   box.innerHTML = '';
-  const list = c ? CAT.projets.filter((p) => (p.clients || []).includes(c)) : [];
+  const all = c ? CAT.projets.filter((p) => (p.clients || []).includes(c)) : [];
+  // Projets rangés dans projets/clients d'abord ; idées et maintenance sur
+  // demande (« Autres »), ou s'ils sont déjà cochés.
+  const isOn = (p) => picked.some((x) => x.kind === 'projet' && x.id === p.slug);
+  const main = all.filter((p) => !p.dossier || p.dossier === 'clients');
+  const more = all.filter((p) => !main.includes(p));
+  const list = (showMore || !main.length) ? all : [...main, ...more.filter(isOn)];
   list.sort((a, b) => DONE.includes(a.statut) - DONE.includes(b.statut));
   list.forEach((p) => {
     const b = document.createElement('button'); b.type = 'button';
@@ -552,6 +560,13 @@ function renderProjs() {
     };
     box.appendChild(b);
   });
+  const hidden = all.length - list.length;
+  if (hidden > 0 || (showMore && more.length && main.length)) {
+    const t = document.createElement('button'); t.type = 'button'; t.className = 'old';
+    t.textContent = showMore ? 'Masquer idées et maintenance' : '+ ' + hidden + ' autre(s) (idées, maintenance)';
+    t.onclick = () => { showMore = !showMore; renderProjs(); };
+    box.appendChild(t);
+  }
   $('projlabel').hidden = !list.length;
   $('pickhint').textContent = !c ? (CAT.ready ? 'Choisissez le client : l\'assistant lira ses fiches et le compte rendu ira dans son dossier.' : (CAT.status || '')) : list.length ? 'Cliquez sur un ou plusieurs projets.' : 'Aucun projet pour ce client.';
 }
@@ -562,9 +577,10 @@ function pickChanged() {
 $('client').onchange = () => {
   const c = $('client').value;
   picked.splice(0, picked.length);
+  showMore = false;
   if (c) {
     picked.push({kind:'client', id:c});
-    const open = CAT.projets.filter((p) => (p.clients || []).includes(c) && !DONE.includes(p.statut));
+    const open = CAT.projets.filter((p) => (p.clients || []).includes(c) && (!p.dossier || p.dossier === 'clients') && !DONE.includes(p.statut));
     if (open.length === 1) picked.push({kind:'projet', id:open[0].slug});
   }
   pickChanged();
