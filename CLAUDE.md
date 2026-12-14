@@ -210,10 +210,11 @@ Pistes notées, non planifiées.
     haut), `projets/{clients,internes,idees,maintenance}/` (en-tête
     `client:`, `tableaux:`), `inbox/n8n/` (messages reçus), `societes/`,
     liens `[[fiche]]`.
-    - Au démarrage, panneau « Préparer la réunion » : recherche d'un client,
-      d'un projet ou d'un contact ; plusieurs clients et projets possibles ;
-      les projets d'un client sont proposés. Aperçu de ce que l'IA lira, avec
-      cases à décocher. Modifiable pendant la réunion (« Contexte »).
+    - Choix dans la barre du haut de la fenêtre Réunion (demande de
+      Bastien, 14/12) : liste « Client », puis un ou plusieurs projets de ce
+      client (boutons ; projet unique en cours coché d'office). « Démarrer »
+      lance directement ; un changement pendant la réunion met à jour le
+      contexte. Le panneau « Réglages » ne garde que les connexions.
     - Pièces données à l'IA (partie fixe de la consigne, mise en cache) :
       fiche client, début du journal, 10 derniers messages reçus, autres
       fiches du dossier client, fiche projet et fiches liées, société, et les
@@ -227,10 +228,11 @@ Pistes notées, non planifiées.
     - Plus tard : recherche par mots-clés dans tout le coffre pendant la
       réunion ; suggestion du client si un nom de contact est entendu ;
       e-mails Gmail complets et Google Docs.
-  - *Fin de réunion* : compte rendu enregistré en Markdown dans le coffre du
-    PC, `clients/<client>/reunions/` (client choisi dans « Ranger dans » ;
-    coffre trouvé dans la liste des coffres d'Obsidian, ou `coffre_dossier`),
-    sinon dans `%APPDATA%\Dictia\reunions\`. Un seul compte rendu par
+  - *Fin de réunion* : compte rendu déposé dans le coffre GitHub (la source
+    du coffre, pas la copie du PC), `clients/<client>/reunions/`, par l'API
+    GitHub (clé avec « Contents : Read and write ») ; Obsidian Git le
+    récupère ensuite sur le PC. Sans dépôt réglé : dossier `coffre_dossier`.
+    En cas d'échec ou sans coffre : `%APPDATA%\Dictia\reunions\`. Un seul compte rendu par
     réunion ; chaque fiche projet choisie reçoit un lien `[[compte rendu]]`
     dans sa rubrique « ## Réunions » (choix de Bastien, 14/12). En-tête `type: reunion`, `date`,
     `clients`, `projets`) : résumé, décisions, actions, questions en suspens,

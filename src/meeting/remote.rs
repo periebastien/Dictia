@@ -1,5 +1,6 @@
-//! Sources distantes du mode Réunion, en lecture seule : copie du coffre
-//! depuis GitHub, et tableaux Google Sheets (connexion Google).
+//! Sources distantes du mode Réunion : copie du coffre depuis GitHub (et
+//! dépôt des comptes rendus dans le coffre), tableaux Google Sheets
+//! (connexion Google, lecture seule).
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -12,7 +13,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::vault::{extract_archive, truncate};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
+use super::vault::{add_meeting_link, extract_archive, truncate};
 
 /// Fichier qui garde la version du coffre copiée.
 const COMMIT_FILE: &str = ".commit";
@@ -119,6 +123,142 @@ pub async fn sync_github(
     let _ = std::fs::remove_dir_all(cache);
     std::fs::rename(&fresh, cache).context("remplacement de la copie du coffre")?;
     Ok(Sync::Updated(count))
+}
+
+fn github_write_error(status: u16) -> String {
+    match status {
+        403 | 404 => "la clé GitHub ne permet pas d'écrire dans le coffre : créez une clé \
+                      avec « Contents : Read and write » sur ce dépôt"
+            .into(),
+        409 => "le coffre a changé pendant l'envoi".into(),
+        s => github_error(s),
+    }
+}
+
+/// Chemin d'un fichier du dépôt pour l'URL de l'API (chaque partie encodée).
+fn api_path(path: &str) -> String {
+    path.split('/').map(encode).collect::<Vec<_>>().join("/")
+}
+
+/// Contenu d'un fichier texte du dépôt et sa version (`sha`).
+async fn get_file(
+    client: &reqwest::Client,
+    repo: &str,
+    token: &str,
+    path: &str,
+) -> Result<(String, String)> {
+    let response = client
+        .get(format!(
+            "https://api.github.com/repos/{repo}/contents/{}",
+            api_path(path)
+        ))
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .context("connexion à GitHub")?;
+    if !response.status().is_success() {
+        bail!("{path} : {}", github_error(response.status().as_u16()));
+    }
+    let json: Value = response.json().await?;
+    let sha = json["sha"].as_str().unwrap_or_default().to_owned();
+    let raw: String = json["content"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let bytes = BASE64.decode(raw).context("contenu GitHub illisible")?;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), sha))
+}
+
+/// Crée ou remplace (avec `sha`) un fichier du dépôt : un commit par appel.
+async fn put_file(
+    client: &reqwest::Client,
+    repo: &str,
+    token: &str,
+    path: &str,
+    text: &str,
+    message: &str,
+    sha: Option<&str>,
+) -> Result<()> {
+    let mut body = serde_json::json!({
+        "message": message,
+        "content": BASE64.encode(text.as_bytes()),
+    });
+    if let Some(sha) = sha {
+        body["sha"] = sha.into();
+    }
+    let response = client
+        .put(format!(
+            "https://api.github.com/repos/{repo}/contents/{}",
+            api_path(path)
+        ))
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .json(&body)
+        .send()
+        .await
+        .context("connexion à GitHub")?;
+    if !response.status().is_success() {
+        bail!(github_write_error(response.status().as_u16()));
+    }
+    Ok(())
+}
+
+/// Dépose le compte rendu `folder/name.md` dans le coffre GitHub et ajoute
+/// un lien vers lui dans chaque fiche projet `links`. Renvoie le nombre de
+/// fiches reliées ; une fiche en échec est signalée dans le journal.
+pub async fn save_meeting(
+    client: &reqwest::Client,
+    repo: &str,
+    token: &str,
+    folder: &str,
+    name: &str,
+    text: &str,
+    links: &[String],
+) -> Result<usize> {
+    if !valid_repo(repo) {
+        bail!("nom de dépôt invalide : « {repo} »");
+    }
+    let path = format!("{}/{name}.md", folder.trim_end_matches('/'));
+    put_file(
+        client,
+        repo,
+        token,
+        &path,
+        text,
+        &format!("Réunion : compte rendu {name}"),
+        None,
+    )
+    .await?;
+    let mut linked = 0;
+    for fiche in links {
+        let result = async {
+            let (current, sha) = get_file(client, repo, token, fiche).await?;
+            if let Some(new) = add_meeting_link(&current, name) {
+                put_file(
+                    client,
+                    repo,
+                    token,
+                    fiche,
+                    &new,
+                    &format!("Réunion : lien vers {name}"),
+                    Some(&sha),
+                )
+                .await?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => linked += 1,
+            Err(e) => log::warn!("lien vers la réunion dans {fiche} : {e:#}"),
+        }
+    }
+    Ok(linked)
 }
 
 // ---------------------------------------------------------------------------
@@ -594,6 +734,14 @@ pub fn summarize(sheet: &Sheet) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encodes_api_paths() {
+        assert_eq!(
+            api_path("clients/café/reunions/2026-12-14 r.md"),
+            "clients/caf%C3%A9/reunions/2026-12-14%20r.md"
+        );
+    }
 
     #[test]
     fn checks_repo_names() {

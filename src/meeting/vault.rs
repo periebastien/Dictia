@@ -232,35 +232,6 @@ fn markdown_files(root: &Path, excluded: &[String]) -> Vec<PathBuf> {
 /// (ou à la racine du coffre si aucun client n'est choisi).
 pub const MEETINGS: &str = "reunions";
 
-/// Coffre Obsidian de ce PC, lu dans la liste des coffres d'Obsidian
-/// (`%APPDATA%\obsidian\obsidian.json`). Seuls les coffres qui ont un
-/// dossier `clients` sont retenus ; on préfère celui nommé « coffre », puis
-/// celui ouvert, puis le plus récent.
-pub fn detect_obsidian(obsidian_json: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(obsidian_json).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let mut best: Option<((bool, bool, u64), PathBuf)> = None;
-    for vault in json.get("vaults")?.as_object()?.values() {
-        let Some(path) = vault.get("path").and_then(|p| p.as_str()) else {
-            continue;
-        };
-        let path = PathBuf::from(path);
-        if !path.join("clients").is_dir() {
-            continue;
-        }
-        let named = path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("coffre"));
-        let open = vault.get("open").and_then(|o| o.as_bool()).unwrap_or(false);
-        let ts = vault.get("ts").and_then(|t| t.as_u64()).unwrap_or(0);
-        let rank = (named, open, ts);
-        if best.as_ref().is_none_or(|(r, _)| rank > *r) {
-            best = Some((rank, path));
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
 /// Ajoute le lien `[[note]]` vers un compte rendu dans la rubrique
 /// « ## Réunions » d'une fiche (créée à la fin si absente), le plus récent en
 /// haut. Rien n'est fait si le lien y est déjà.
@@ -415,7 +386,8 @@ impl Vault {
         self.projects.iter().find(|p| p.slug == slug)
     }
 
-    fn rel(&self, path: &Path) -> String {
+    /// Chemin relatif au coffre, avec des `/`.
+    pub fn rel(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .unwrap_or(path)
             .to_string_lossy()
@@ -827,30 +799,6 @@ mod tests {
         assert_eq!(vault.meeting_folder(Some("inconnu")), root.join("reunions"));
         assert_eq!(vault.meeting_folder(None), root.join("reunions"));
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn detects_obsidian_vault() {
-        let coffre = sample_vault();
-        let other = coffre.with_extension("autre");
-        std::fs::create_dir_all(&other).unwrap();
-        let json = coffre.with_extension("json");
-        let esc = |p: &Path| p.to_string_lossy().replace('\\', "\\\\");
-        std::fs::write(
-            &json,
-            format!(
-                r#"{{"vaults":{{"a":{{"path":"{}","ts":9,"open":true}},"b":{{"path":"{}","ts":1}}}}}}"#,
-                esc(&other),
-                esc(&coffre)
-            ),
-        )
-        .unwrap();
-        // Le coffre sans dossier « clients » est écarté.
-        assert_eq!(detect_obsidian(&json), Some(coffre.clone()));
-        assert_eq!(detect_obsidian(&coffre.join("absent.json")), None);
-        let _ = std::fs::remove_dir_all(&coffre);
-        let _ = std::fs::remove_dir_all(&other);
-        let _ = std::fs::remove_file(&json);
     }
 
     fn sample_vault() -> PathBuf {

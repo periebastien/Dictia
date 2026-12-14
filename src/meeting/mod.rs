@@ -189,12 +189,6 @@ pub enum PageCmd {
         kind: String,
     },
     OpenFolder,
-    /// Client dans le dossier duquel ranger le compte rendu (vide : racine
-    /// du coffre).
-    SetDest {
-        #[serde(default)]
-        client: String,
-    },
     SetKey {
         key: String,
     },

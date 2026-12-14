@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 
 use super::ai::{Assistant, Effort};
 use super::live::{self, LiveEvent};
+use super::remote;
 use super::{
     analysis_request, ask_request, now_ms, parse_card, report, summary_request, system_prompt,
     worth_keeping, Brief, Line, LineSplitter, PageMsg, Prompt, Transcript, Who, HELP,
@@ -203,15 +204,8 @@ impl Meeting {
     /// Arrête la réunion. Les sources se terminent quand leur audio se ferme
     /// (captures fermées par l'appelant) ; le compte rendu est rédigé puis
     /// enregistré dans `folder`, sous `title` (date et heure). `done` est
-    /// appelé à la fin. Un lien vers le compte rendu est ajouté aux fiches
-    /// `links` (fiches projet du coffre).
-    pub fn stop(
-        self,
-        folder: PathBuf,
-        links: Vec<PathBuf>,
-        title: String,
-        done: impl FnOnce() + Send + 'static,
-    ) {
+    /// appelé à la fin. Voir [`Save`] pour l'endroit.
+    pub fn stop(self, save: Save, title: String, done: impl FnOnce() + Send + 'static) {
         self.inner.stopped.store(true, Ordering::SeqCst);
         self.analysis.abort();
         let inner = Arc::clone(&self.inner);
@@ -220,7 +214,7 @@ impl Meeting {
             for source in sources {
                 let _ = tokio::time::timeout(Duration::from_secs(5), source).await;
             }
-            inner.finish(folder, links, title).await;
+            inner.finish(save, title).await;
             done();
         });
     }
@@ -423,7 +417,7 @@ impl Inner {
     }
 
     /// Compte rendu et transcription enregistrés en Markdown.
-    async fn finish(&self, folder: PathBuf, links: Vec<PathBuf>, title: String) {
+    async fn finish(&self, save: Save, title: String) {
         let empty = self.transcript.lock().map_or(true, |t| t.lines.is_empty());
         if empty {
             (self.emit)(PageMsg::toast("Réunion terminée : rien n'a été transcrit."));
@@ -475,6 +469,48 @@ impl Inner {
                 }
             })
             .collect();
+        let (folder, links) = match save {
+            Save::Local { folder, links } => (folder, links),
+            Save::GitHub {
+                repo,
+                token,
+                folder,
+                links,
+                fallback,
+            } => {
+                let result = match remote::http() {
+                    Ok(client) => {
+                        remote::save_meeting(&client, &repo, &token, &folder, &name, &text, &links)
+                            .await
+                    }
+                    Err(e) => Err(e),
+                };
+                match result {
+                    Ok(linked) => {
+                        log::info!("réunion déposée dans le coffre GitHub : {folder}/{name}.md");
+                        (self.emit)(PageMsg::toast(format!(
+                            "Compte rendu ajouté au coffre : {folder}/{name}.md{}",
+                            linked_text(linked)
+                        )));
+                        return;
+                    }
+                    Err(e) => {
+                        log::warn!("coffre GitHub : {e:#}");
+                        let path = fallback.join(format!("{name}.md"));
+                        let saved = std::fs::create_dir_all(&fallback)
+                            .and_then(|()| std::fs::write(&path, &text));
+                        (self.emit)(PageMsg::error(match saved {
+                            Ok(()) => format!(
+                                "Coffre GitHub non mis à jour ({e:#}). Compte rendu gardé sur ce PC : {}",
+                                path.display()
+                            ),
+                            Err(e2) => format!("Compte rendu non enregistré ({e:#} ; {e2})"),
+                        }));
+                        return;
+                    }
+                }
+            }
+        };
         let path = folder.join(format!("{name}.md"));
         let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, text));
         match saved {
@@ -490,14 +526,10 @@ impl Inner {
                         }
                     })
                     .count();
-                let extra = match linked {
-                    0 => String::new(),
-                    1 => " (lien ajouté à la fiche projet)".into(),
-                    n => format!(" (lien ajouté à {n} fiches projet)"),
-                };
                 (self.emit)(PageMsg::toast(format!(
-                    "Compte rendu enregistré : {}{extra}",
-                    path.display()
+                    "Compte rendu enregistré : {}{}",
+                    path.display(),
+                    linked_text(linked)
                 )));
             }
             Err(e) => (self.emit)(PageMsg::error(format!(
@@ -515,4 +547,30 @@ fn link_fiche(fiche: &std::path::Path, note: &str) -> std::io::Result<()> {
         Some(new) => std::fs::write(fiche, new),
         None => Ok(()),
     }
+}
+
+fn linked_text(linked: usize) -> String {
+    match linked {
+        0 => String::new(),
+        1 => " (lien ajouté à la fiche projet)".into(),
+        n => format!(" (lien ajouté à {n} fiches projet)"),
+    }
+}
+
+/// Où enregistrer le compte rendu.
+pub enum Save {
+    /// Dossier de ce PC ; lien ajouté aux fiches projet `links`.
+    Local {
+        folder: PathBuf,
+        links: Vec<PathBuf>,
+    },
+    /// Coffre GitHub : `folder` et `links` relatifs au dépôt. En cas
+    /// d'échec, le compte rendu est gardé dans `fallback`.
+    GitHub {
+        repo: String,
+        token: String,
+        folder: String,
+        links: Vec<String>,
+        fallback: PathBuf,
+    },
 }

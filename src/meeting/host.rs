@@ -13,7 +13,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use super::ai::{Assistant, Claude};
 use super::capture::{Capture, Input};
 use super::remote::{self, GoogleApp};
-use super::session::{Connected, Emit, Meeting, SourceSpec};
+use super::session::{Connected, Emit, Meeting, Save, SourceSpec};
 use super::vault::{self, Source, Vault};
 use super::window::MeetingWindow;
 use super::{Brief, PageCmd, PageMsg, Who, FOLDER};
@@ -78,6 +78,9 @@ struct VaultState {
     status: String,
     syncing: bool,
     last: Option<Instant>,
+    /// Dépôt et clé quand le coffre lu vient de GitHub : les comptes rendus
+    /// y sont déposés.
+    github: Option<(String, String)>,
 }
 
 struct Active {
@@ -107,8 +110,6 @@ pub struct MeetingHost {
     /// Numéro du dossier de réunion en cours (un changement annule la
     /// lecture des tableaux du précédent).
     context_gen: Arc<AtomicU64>,
-    /// Client choisi pour ranger le compte rendu (`Some("")` : aucun).
-    dest: Option<String>,
     /// Client de la réunion en cours, d'après le dossier choisi.
     context_client: Option<String>,
     /// Projets de la réunion en cours.
@@ -143,7 +144,6 @@ impl MeetingHost {
             catalog_dirty: Arc::default(),
             pending: Arc::default(),
             context_gen: Arc::default(),
-            dest: None,
             context_client: None,
             context_projets: Vec::new(),
         }
@@ -229,7 +229,6 @@ impl MeetingHost {
                     if self.active.is_none() && !self.finishing.load(Ordering::SeqCst) {
                         self.start(shared);
                         if self.active.is_some() {
-                            self.dest = None;
                             self.context_client = self.first_client(&clients, &projets);
                             self.context_projets = projets.clone();
                             self.apply_context(shared, &clients, &projets, &skip);
@@ -267,12 +266,15 @@ impl MeetingHost {
                 PageCmd::Help => self.with_meeting(|m| m.help()),
                 PageCmd::Ask { text } => self.with_meeting(|m| m.ask(text)),
                 PageCmd::Quick { kind } => self.with_meeting(|m| m.quick(&kind)),
-                PageCmd::SetDest { client } => self.dest = Some(client),
-                PageCmd::OpenFolder => {
-                    let folder = self.meeting_folder();
-                    let _ = std::fs::create_dir_all(&folder);
-                    requests.push(Request::OpenFolder(folder));
-                }
+                PageCmd::OpenFolder => match self.save_target() {
+                    Save::GitHub { repo, folder, .. } => {
+                        open_url(&format!("https://github.com/{repo}/tree/HEAD/{folder}"));
+                    }
+                    Save::Local { folder, .. } => {
+                        let _ = std::fs::create_dir_all(&folder);
+                        requests.push(Request::OpenFolder(folder));
+                    }
+                },
                 PageCmd::SetKey { key } => requests.push(Request::SaveClaudeKey(key)),
             }
         }
@@ -333,13 +335,7 @@ impl MeetingHost {
         data["syncing"] = syncing.into();
         data["ready"] = vault.is_some().into();
         data["repo"] = reunion.coffre.trim().into();
-        let folder = self.local_folder(&reunion);
-        data["folder"] = folder
-            .as_ref()
-            .map_or(String::new(), |f| f.display().to_string())
-            .into();
-        data["folder_auto"] = (reunion.coffre_dossier.trim().is_empty() && folder.is_some()).into();
-        data["local"] = vault.as_ref().is_some_and(|v| self.is_local(v)).into();
+        data["folder"] = reunion.coffre_dossier.trim().into();
         data["has_token"] = reunion.github_token(config::process_env).is_some().into();
         data["google"] = google.into();
         data["running"] = self.active.is_some().into();
@@ -364,10 +360,7 @@ impl MeetingHost {
             state.syncing = true;
             state.status = "Lecture du coffre…".into();
         }
-        let folder = self
-            .local_folder(&reunion)
-            .map(|f| f.display().to_string())
-            .unwrap_or_default();
+        let folder = reunion.coffre_dossier.trim().to_owned();
         let repo = reunion.coffre.trim().to_owned();
         let token = reunion.github_token(config::process_env);
         let excluded = reunion.excluded();
@@ -376,9 +369,14 @@ impl MeetingHost {
         let catalog_dirty = Arc::clone(&self.catalog_dirty);
         let main_thread = self.main_thread;
         self.rt.spawn(async move {
-            let (root, mut status) = if !folder.is_empty() {
+            // Le dépôt GitHub est la source du coffre ; le dossier local ne
+            // sert que sans dépôt réglé.
+            let github = (!repo.is_empty())
+                .then(|| token.clone().map(|t| (repo.clone(), t)))
+                .flatten();
+            let (root, mut status) = if github.is_none() && !folder.is_empty() {
                 (Some(PathBuf::from(&folder)), String::new())
-            } else if repo.is_empty() || token.is_none() {
+            } else if github.is_none() {
                 (None, "Coffre non configuré.".to_owned())
             } else {
                 let result = match remote::http() {
@@ -430,6 +428,7 @@ impl MeetingHost {
                     );
                 }
                 if vault.is_some() || s.vault.is_none() {
+                    s.github = vault.as_ref().and(github);
                     s.vault = vault;
                 }
                 s.status = status;
@@ -439,21 +438,6 @@ impl MeetingHost {
             catalog_dirty.store(true, Ordering::SeqCst);
             platform::post_wake(main_thread);
         });
-    }
-
-    /// Coffre sur ce PC : dossier réglé, sinon coffre Obsidian détecté.
-    fn local_folder(&self, reunion: &ReunionConfig) -> Option<PathBuf> {
-        let set = reunion.coffre_dossier.trim();
-        if !set.is_empty() {
-            return Some(PathBuf::from(set));
-        }
-        let obsidian = self.dir.parent()?.join("obsidian").join("obsidian.json");
-        vault::detect_obsidian(&obsidian)
-    }
-
-    /// Vrai si le coffre lu est sur ce PC (pas la copie GitHub).
-    fn is_local(&self, vault: &Vault) -> bool {
-        vault.root != self.dir.join(VAULT_CACHE)
     }
 
     /// Premier client du dossier choisi (ou client du premier projet).
@@ -473,27 +457,34 @@ impl MeetingHost {
             })
     }
 
-    /// Dossier du compte rendu : celui du client dans le coffre de ce PC,
-    /// sinon `%APPDATA%\Dictia\reunions`.
-    fn meeting_folder(&self) -> PathBuf {
-        match self.current_vault().filter(|v| self.is_local(v)) {
-            Some(vault) => {
-                let client = match &self.dest {
-                    Some(d) => Some(d.as_str()).filter(|d| !d.is_empty()),
-                    None => self.context_client.as_deref(),
-                };
-                vault.meeting_folder(client)
-            }
-            None => self.dir.join(FOLDER),
+    /// Où ranger le compte rendu : dossier du client dans le coffre GitHub
+    /// (ou local), avec les fiches projet à relier ; sans coffre,
+    /// `%APPDATA%\Dictia\reunions`.
+    fn save_target(&self) -> Save {
+        let fallback = self.dir.join(FOLDER);
+        let (vault, github) = self
+            .vault
+            .lock()
+            .map(|s| (s.vault.clone(), s.github.clone()))
+            .unwrap_or_default();
+        let Some(vault) = vault else {
+            return Save::Local {
+                folder: fallback,
+                links: Vec::new(),
+            };
+        };
+        let folder = vault.meeting_folder(self.context_client.as_deref());
+        let links = vault.project_files(&self.context_projets);
+        match github {
+            Some((repo, token)) => Save::GitHub {
+                repo,
+                token,
+                folder: vault.rel(&folder),
+                links: links.iter().map(|l| vault.rel(l)).collect(),
+                fallback,
+            },
+            None => Save::Local { folder, links },
         }
-    }
-
-    /// Fiches projet (coffre de ce PC) où relier le compte rendu.
-    fn project_links(&self) -> Vec<PathBuf> {
-        self.current_vault()
-            .filter(|v| self.is_local(v))
-            .map(|v| v.project_files(&self.context_projets))
-            .unwrap_or_default()
     }
 
     fn current_vault(&self) -> Option<Arc<Vault>> {
@@ -836,19 +827,16 @@ impl MeetingHost {
         let dirty = Arc::clone(&self.dirty);
         let emit = Arc::clone(&self.emit);
         let main_thread = self.main_thread;
-        active.meeting.stop(
-            self.meeting_folder(),
-            self.project_links(),
-            platform::local_stamp(),
-            move || {
+        active
+            .meeting
+            .stop(self.save_target(), platform::local_stamp(), move || {
                 finishing.store(false, Ordering::SeqCst);
                 dirty.store(true, Ordering::SeqCst);
                 emit(PageMsg::Busy {
                     text: String::new(),
                 });
                 platform::post_wake(main_thread);
-            },
-        );
+            });
         platform::post_wake(self.main_thread);
     }
 }
