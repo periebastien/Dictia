@@ -261,6 +261,42 @@ pub fn detect_obsidian(obsidian_json: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// Ajoute le lien `[[note]]` vers un compte rendu dans la rubrique
+/// « ## Réunions » d'une fiche (créée à la fin si absente), le plus récent en
+/// haut. Rien n'est fait si le lien y est déjà.
+pub fn add_meeting_link(text: &str, note: &str) -> Option<String> {
+    let link = format!("[[{note}]]");
+    if text.contains(&link) {
+        return None;
+    }
+    let item = format!("- {link}");
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        pos += line.len();
+        let t = line.trim();
+        let title = t.trim_start_matches('#').trim().to_lowercase();
+        if t.starts_with("##") && (title == "réunions" || title == "reunions") {
+            let mut out = text[..pos].to_owned();
+            if !out.ends_with('\n') {
+                out.push_str(nl);
+            }
+            let rest = &text[pos..];
+            // Ligne vide sous le titre conservée.
+            let blank = rest.len() - rest.trim_start_matches(['\r', '\n']).len();
+            let blank = rest[..blank].split_inclusive('\n').next().unwrap_or("");
+            out.push_str(blank);
+            out.push_str(&item);
+            out.push_str(nl);
+            out.push_str(&rest[blank.len()..]);
+            return Some(out);
+        }
+    }
+    let mut out = text.trim_end().to_owned();
+    out.push_str(&format!("{nl}{nl}## Réunions{nl}{nl}{item}{nl}"));
+    Some(out)
+}
+
 impl Vault {
     /// Lit les en-têtes des fiches clients et projets.
     pub fn load(root: &Path, excluded: &[String]) -> Result<Self> {
@@ -360,6 +396,15 @@ impl Vault {
             Some(c) => c.dir.join(MEETINGS),
             None => self.root.join(MEETINGS),
         }
+    }
+
+    /// Fiches des projets choisis, pour y relier le compte rendu.
+    pub fn project_files(&self, projects: &[String]) -> Vec<PathBuf> {
+        projects
+            .iter()
+            .filter_map(|p| self.project(p))
+            .map(|p| p.path.clone())
+            .collect()
     }
 
     pub fn client(&self, slug: &str) -> Option<&Client> {
@@ -753,6 +798,22 @@ mod tests {
         assert!(is_excluded(Path::new(".git/x.md"), &ex));
         assert!(!is_excluded(Path::new("clients/a/client.md"), &ex));
         assert!(is_excluded(Path::new("../x.md"), &ex));
+    }
+
+    #[test]
+    fn links_meeting_in_project() {
+        let added = add_meeting_link("---\nslug: p\n---\nTexte\n", "2026-12-14 r").unwrap();
+        assert_eq!(
+            added,
+            "---\nslug: p\n---\nTexte\n\n## Réunions\n\n- [[2026-12-14 r]]\n"
+        );
+        let again = add_meeting_link(&added, "2026-12-15 r").unwrap();
+        assert!(again.ends_with("## Réunions\n\n- [[2026-12-15 r]]\n- [[2026-12-14 r]]\n"));
+        assert_eq!(add_meeting_link(&again, "2026-12-15 r"), None);
+        let middle = add_meeting_link("A\n## Réunions\n- [[x]]\n## Notes\nB\n", "y").unwrap();
+        assert_eq!(middle, "A\n## Réunions\n- [[y]]\n- [[x]]\n## Notes\nB\n");
+        let crlf = add_meeting_link("A\r\n", "y").unwrap();
+        assert_eq!(crlf, "A\r\n\r\n## Réunions\r\n\r\n- [[y]]\r\n");
     }
 
     #[test]

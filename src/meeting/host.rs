@@ -111,6 +111,8 @@ pub struct MeetingHost {
     dest: Option<String>,
     /// Client de la réunion en cours, d'après le dossier choisi.
     context_client: Option<String>,
+    /// Projets de la réunion en cours.
+    context_projets: Vec<String>,
 }
 
 impl MeetingHost {
@@ -143,6 +145,7 @@ impl MeetingHost {
             context_gen: Arc::default(),
             dest: None,
             context_client: None,
+            context_projets: Vec::new(),
         }
     }
 
@@ -228,6 +231,7 @@ impl MeetingHost {
                         if self.active.is_some() {
                             self.dest = None;
                             self.context_client = self.first_client(&clients, &projets);
+                            self.context_projets = projets.clone();
                             self.apply_context(shared, &clients, &projets, &skip);
                         }
                     }
@@ -239,6 +243,7 @@ impl MeetingHost {
                 } => {
                     if self.active.is_some() {
                         self.context_client = self.first_client(&clients, &projets);
+                        self.context_projets = projets.clone();
                         self.apply_context(shared, &clients, &projets, &skip);
                     }
                 }
@@ -481,6 +486,14 @@ impl MeetingHost {
             }
             None => self.dir.join(FOLDER),
         }
+    }
+
+    /// Fiches projet (coffre de ce PC) où relier le compte rendu.
+    fn project_links(&self) -> Vec<PathBuf> {
+        self.current_vault()
+            .filter(|v| self.is_local(v))
+            .map(|v| v.project_files(&self.context_projets))
+            .unwrap_or_default()
     }
 
     fn current_vault(&self) -> Option<Arc<Vault>> {
@@ -823,16 +836,19 @@ impl MeetingHost {
         let dirty = Arc::clone(&self.dirty);
         let emit = Arc::clone(&self.emit);
         let main_thread = self.main_thread;
-        active
-            .meeting
-            .stop(self.meeting_folder(), platform::local_stamp(), move || {
+        active.meeting.stop(
+            self.meeting_folder(),
+            self.project_links(),
+            platform::local_stamp(),
+            move || {
                 finishing.store(false, Ordering::SeqCst);
                 dirty.store(true, Ordering::SeqCst);
                 emit(PageMsg::Busy {
                     text: String::new(),
                 });
                 platform::post_wake(main_thread);
-            });
+            },
+        );
         platform::post_wake(self.main_thread);
     }
 }

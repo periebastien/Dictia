@@ -203,8 +203,15 @@ impl Meeting {
     /// Arrête la réunion. Les sources se terminent quand leur audio se ferme
     /// (captures fermées par l'appelant) ; le compte rendu est rédigé puis
     /// enregistré dans `folder`, sous `title` (date et heure). `done` est
-    /// appelé à la fin.
-    pub fn stop(self, folder: PathBuf, title: String, done: impl FnOnce() + Send + 'static) {
+    /// appelé à la fin. Un lien vers le compte rendu est ajouté aux fiches
+    /// `links` (fiches projet du coffre).
+    pub fn stop(
+        self,
+        folder: PathBuf,
+        links: Vec<PathBuf>,
+        title: String,
+        done: impl FnOnce() + Send + 'static,
+    ) {
         self.inner.stopped.store(true, Ordering::SeqCst);
         self.analysis.abort();
         let inner = Arc::clone(&self.inner);
@@ -213,7 +220,7 @@ impl Meeting {
             for source in sources {
                 let _ = tokio::time::timeout(Duration::from_secs(5), source).await;
             }
-            inner.finish(folder, title).await;
+            inner.finish(folder, links, title).await;
             done();
         });
     }
@@ -416,7 +423,7 @@ impl Inner {
     }
 
     /// Compte rendu et transcription enregistrés en Markdown.
-    async fn finish(&self, folder: PathBuf, title: String) {
+    async fn finish(&self, folder: PathBuf, links: Vec<PathBuf>, title: String) {
         let empty = self.transcript.lock().map_or(true, |t| t.lines.is_empty());
         if empty {
             (self.emit)(PageMsg::toast("Réunion terminée : rien n'a été transcrit."));
@@ -473,8 +480,23 @@ impl Inner {
         match saved {
             Ok(()) => {
                 log::info!("réunion enregistrée : {}", path.display());
+                let linked = links
+                    .iter()
+                    .filter(|fiche| match link_fiche(fiche, &name) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            log::warn!("lien vers la réunion dans {} : {e}", fiche.display());
+                            false
+                        }
+                    })
+                    .count();
+                let extra = match linked {
+                    0 => String::new(),
+                    1 => " (lien ajouté à la fiche projet)".into(),
+                    n => format!(" (lien ajouté à {n} fiches projet)"),
+                };
                 (self.emit)(PageMsg::toast(format!(
-                    "Compte rendu enregistré : {}",
+                    "Compte rendu enregistré : {}{extra}",
                     path.display()
                 )));
             }
@@ -483,5 +505,14 @@ impl Inner {
                 path.display()
             ))),
         }
+    }
+}
+
+/// Ajoute à une fiche projet le lien vers le compte rendu `note`.
+fn link_fiche(fiche: &std::path::Path, note: &str) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(fiche)?;
+    match super::vault::add_meeting_link(&text, note) {
+        Some(new) => std::fs::write(fiche, new),
+        None => Ok(()),
     }
 }

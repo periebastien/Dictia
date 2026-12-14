@@ -227,8 +227,12 @@ Pistes notées, non planifiées.
     - Plus tard : recherche par mots-clés dans tout le coffre pendant la
       réunion ; suggestion du client si un nom de contact est entendu ;
       e-mails Gmail complets et Google Docs.
-  - *Fin de réunion* : compte rendu enregistré en Markdown dans
-    `%APPDATA%\Dictia\reunions\` (en-tête `type: reunion`, `date`,
+  - *Fin de réunion* : compte rendu enregistré en Markdown dans le coffre du
+    PC, `clients/<client>/reunions/` (client choisi dans « Ranger dans » ;
+    coffre trouvé dans la liste des coffres d'Obsidian, ou `coffre_dossier`),
+    sinon dans `%APPDATA%\Dictia\reunions\`. Un seul compte rendu par
+    réunion ; chaque fiche projet choisie reçoit un lien `[[compte rendu]]`
+    dans sa rubrique « ## Réunions » (choix de Bastien, 14/12). En-tête `type: reunion`, `date`,
     `clients`, `projets`) : résumé, décisions, actions, questions en suspens,
     puis, avec un dossier : nouvelles demandes par tableau (mêmes colonnes,
     et lignes prêtes à coller dans Google Sheets), entrées à ajouter au
