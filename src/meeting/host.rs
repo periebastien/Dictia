@@ -13,7 +13,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use super::ai::{Assistant, Claude};
 use super::capture::{Capture, Input};
 use super::remote::{self, GoogleApp};
-use super::session::{Connected, Emit, Meeting, Save, SourceSpec};
+use super::session::{Connected, Emit, Meeting, Pending, Save, SourceSpec};
 use super::vault::{self, Source, Vault};
 use super::window::MeetingWindow;
 use super::{Brief, PageCmd, PageMsg, Who, FOLDER};
@@ -114,6 +114,8 @@ pub struct MeetingHost {
     context_client: Option<String>,
     /// Projets de la réunion en cours.
     context_projets: Vec<String>,
+    /// Compte rendu en attente de validation.
+    report: Arc<Mutex<Option<Pending>>>,
 }
 
 impl MeetingHost {
@@ -146,6 +148,7 @@ impl MeetingHost {
             context_gen: Arc::default(),
             context_client: None,
             context_projets: Vec::new(),
+            report: Arc::default(),
         }
     }
 
@@ -275,6 +278,25 @@ impl MeetingHost {
                         requests.push(Request::OpenFolder(folder));
                     }
                 },
+                PageCmd::SaveReport { text } => {
+                    if let Some(p) = self.report.lock().ok().and_then(|mut p| p.take()) {
+                        let emit = Arc::clone(&self.emit);
+                        self.send(&PageMsg::Busy {
+                            text: "Envoi au coffre…".into(),
+                        });
+                        self.rt.spawn(async move {
+                            p.save(text, Arc::clone(&emit)).await;
+                            emit(PageMsg::Busy {
+                                text: String::new(),
+                            });
+                        });
+                    }
+                }
+                PageCmd::DiscardReport => {
+                    if let Some(p) = self.report.lock().ok().and_then(|mut p| p.take()) {
+                        p.discard(&self.emit);
+                    }
+                }
                 PageCmd::SetKey { key } => requests.push(Request::SaveClaudeKey(key)),
             }
         }
@@ -481,7 +503,6 @@ impl MeetingHost {
                 token,
                 folder: vault.rel(&folder),
                 links: links.iter().map(|l| vault.rel(l)).collect(),
-                fallback,
             },
             None => Save::Local { folder, links },
         }
@@ -827,16 +848,23 @@ impl MeetingHost {
         let dirty = Arc::clone(&self.dirty);
         let emit = Arc::clone(&self.emit);
         let main_thread = self.main_thread;
-        active
-            .meeting
-            .stop(self.save_target(), platform::local_stamp(), move || {
+        let report = Arc::clone(&self.report);
+        active.meeting.stop(
+            self.save_target(),
+            self.dir.join(FOLDER),
+            platform::local_stamp(),
+            move |p| {
+                if let Ok(mut slot) = report.lock() {
+                    *slot = p;
+                }
                 finishing.store(false, Ordering::SeqCst);
                 dirty.store(true, Ordering::SeqCst);
                 emit(PageMsg::Busy {
                     text: String::new(),
                 });
                 platform::post_wake(main_thread);
-            });
+            },
+        );
         platform::post_wake(self.main_thread);
     }
 }

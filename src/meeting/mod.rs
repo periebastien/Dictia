@@ -118,6 +118,11 @@ pub enum PageMsg {
     Context {
         label: String,
     },
+    /// Compte rendu à relire avant l'envoi au coffre (`dest` : où il ira).
+    Review {
+        text: String,
+        dest: String,
+    },
 }
 
 impl PageMsg {
@@ -189,6 +194,12 @@ pub enum PageCmd {
         kind: String,
     },
     OpenFolder,
+    /// Compte rendu relu (et modifié) : à enregistrer.
+    SaveReport {
+        text: String,
+    },
+    /// Compte rendu à ne pas envoyer.
+    DiscardReport,
     SetKey {
         key: String,
     },

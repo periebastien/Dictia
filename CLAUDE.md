@@ -228,7 +228,12 @@ Pistes notées, non planifiées.
     - Plus tard : recherche par mots-clés dans tout le coffre pendant la
       réunion ; suggestion du client si un nom de contact est entendu ;
       e-mails Gmail complets et Google Docs.
-  - *Fin de réunion* : compte rendu déposé dans le coffre GitHub (la source
+  - *Fin de réunion* : le compte rendu (sans la transcription) s'affiche dans
+    une fenêtre « Compte rendu à valider », modifiable ; rien n'est envoyé au
+    coffre avant « Valider et envoyer » (demande de Bastien, 14/12). Un
+    brouillon est gardé dans `%APPDATA%\Dictia\reunions\` jusqu'à l'envoi
+    (et si l'on choisit « Ne pas envoyer »). Après validation : compte rendu
+    déposé dans le coffre GitHub (la source
     du coffre, pas la copie du PC), `clients/<client>/reunions/`, par l'API
     GitHub (clé avec « Contents : Read and write ») ; Obsidian Git le
     récupère ensuite sur le PC. Sans dépôt réglé : dossier `coffre_dossier`.

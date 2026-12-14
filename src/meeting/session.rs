@@ -204,8 +204,15 @@ impl Meeting {
     /// Arrête la réunion. Les sources se terminent quand leur audio se ferme
     /// (captures fermées par l'appelant) ; le compte rendu est rédigé puis
     /// enregistré dans `folder`, sous `title` (date et heure). `done` est
-    /// appelé à la fin. Voir [`Save`] pour l'endroit.
-    pub fn stop(self, save: Save, title: String, done: impl FnOnce() + Send + 'static) {
+    /// appelé à la fin avec le compte rendu à valider (brouillon gardé dans
+    /// `drafts`). Voir [`Save`] pour l'endroit.
+    pub fn stop(
+        self,
+        save: Save,
+        drafts: PathBuf,
+        title: String,
+        done: impl FnOnce(Option<Pending>) + Send + 'static,
+    ) {
         self.inner.stopped.store(true, Ordering::SeqCst);
         self.analysis.abort();
         let inner = Arc::clone(&self.inner);
@@ -214,8 +221,8 @@ impl Meeting {
             for source in sources {
                 let _ = tokio::time::timeout(Duration::from_secs(5), source).await;
             }
-            inner.finish(save, title).await;
-            done();
+            let pending = inner.finish(save, drafts, title).await;
+            done(pending);
         });
     }
 }
@@ -417,11 +424,11 @@ impl Inner {
     }
 
     /// Compte rendu et transcription enregistrés en Markdown.
-    async fn finish(&self, save: Save, title: String) {
+    async fn finish(&self, save: Save, drafts: PathBuf, title: String) -> Option<Pending> {
         let empty = self.transcript.lock().map_or(true, |t| t.lines.is_empty());
         if empty {
             (self.emit)(PageMsg::toast("Réunion terminée : rien n'a été transcrit."));
-            return;
+            return None;
         }
         let with_files = self.context.lock().is_ok_and(|c| !c.trim().is_empty());
         let date = title.get(..10).unwrap_or(&title).to_owned();
@@ -469,14 +476,92 @@ impl Inner {
                 }
             })
             .collect();
-        let (folder, links) = match save {
-            Save::Local { folder, links } => (folder, links),
+        // Brouillon gardé sur ce PC tant que le compte rendu n'est pas validé.
+        let draft = drafts.join(format!("{name}.md"));
+        if let Err(e) =
+            std::fs::create_dir_all(&drafts).and_then(|()| std::fs::write(&draft, &text))
+        {
+            log::warn!("brouillon de réunion : {e}");
+        }
+        let (head, tail) = split_report(&text);
+        (self.emit)(PageMsg::Review {
+            text: head.to_owned(),
+            dest: save.describe(),
+        });
+        Some(Pending {
+            name,
+            tail: tail.to_owned(),
+            save,
+            draft,
+        })
+    }
+}
+
+/// Partie modifiable du compte rendu (avant la transcription) et le reste.
+pub fn split_report(text: &str) -> (&str, &str) {
+    match text.find("\n\n## Transcription\n") {
+        Some(i) => (&text[..i], &text[i..]),
+        None => (text, ""),
+    }
+}
+
+/// Compte rendu rédigé, en attente de validation.
+pub struct Pending {
+    name: String,
+    /// Transcription, ajoutée après la partie validée.
+    tail: String,
+    save: Save,
+    draft: PathBuf,
+}
+
+impl Pending {
+    /// Enregistre le compte rendu validé (`head` : partie relue et modifiée).
+    pub async fn save(self, head: String, emit: Emit) {
+        let text = format!("{}{}", head.trim_end(), self.tail);
+        let name = self.name;
+        let done = match self.save {
+            Save::Local { folder, links } => {
+                let path = folder.join(format!("{name}.md"));
+                let saved =
+                    std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, &text));
+                match saved {
+                    Ok(()) => {
+                        log::info!("réunion enregistrée : {}", path.display());
+                        let linked = links
+                            .iter()
+                            .filter(|fiche| match link_fiche(fiche, &name) {
+                                Ok(()) => true,
+                                Err(e) => {
+                                    log::warn!(
+                                        "lien vers la réunion dans {} : {e}",
+                                        fiche.display()
+                                    );
+                                    false
+                                }
+                            })
+                            .count();
+                        emit(PageMsg::toast(format!(
+                            "Compte rendu enregistré : {}{}",
+                            path.display(),
+                            linked_text(linked)
+                        )));
+                        path != self.draft
+                    }
+                    Err(e) => {
+                        emit(PageMsg::error(format!(
+                            "Enregistrement impossible ({}) : {e}",
+                            path.display()
+                        )));
+                        false
+                    }
+                }
+            }
             Save::GitHub {
                 repo,
                 token,
                 folder,
                 links,
-                fallback,
+                ..
             } => {
                 let result = match remote::http() {
                     Ok(client) => {
@@ -488,55 +573,35 @@ impl Inner {
                 match result {
                     Ok(linked) => {
                         log::info!("réunion déposée dans le coffre GitHub : {folder}/{name}.md");
-                        (self.emit)(PageMsg::toast(format!(
+                        emit(PageMsg::toast(format!(
                             "Compte rendu ajouté au coffre : {folder}/{name}.md{}",
                             linked_text(linked)
                         )));
-                        return;
+                        true
                     }
                     Err(e) => {
                         log::warn!("coffre GitHub : {e:#}");
-                        let path = fallback.join(format!("{name}.md"));
-                        let saved = std::fs::create_dir_all(&fallback)
-                            .and_then(|()| std::fs::write(&path, &text));
-                        (self.emit)(PageMsg::error(match saved {
-                            Ok(()) => format!(
-                                "Coffre GitHub non mis à jour ({e:#}). Compte rendu gardé sur ce PC : {}",
-                                path.display()
-                            ),
-                            Err(e2) => format!("Compte rendu non enregistré ({e:#} ; {e2})"),
-                        }));
-                        return;
+                        let _ = std::fs::write(&self.draft, &text);
+                        emit(PageMsg::error(format!(
+                            "Coffre GitHub non mis à jour ({e:#}). Compte rendu gardé sur ce PC : {}",
+                            self.draft.display()
+                        )));
+                        false
                     }
                 }
             }
         };
-        let path = folder.join(format!("{name}.md"));
-        let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, text));
-        match saved {
-            Ok(()) => {
-                log::info!("réunion enregistrée : {}", path.display());
-                let linked = links
-                    .iter()
-                    .filter(|fiche| match link_fiche(fiche, &name) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            log::warn!("lien vers la réunion dans {} : {e}", fiche.display());
-                            false
-                        }
-                    })
-                    .count();
-                (self.emit)(PageMsg::toast(format!(
-                    "Compte rendu enregistré : {}{}",
-                    path.display(),
-                    linked_text(linked)
-                )));
-            }
-            Err(e) => (self.emit)(PageMsg::error(format!(
-                "Enregistrement impossible ({}) : {e}",
-                path.display()
-            ))),
+        if done {
+            let _ = std::fs::remove_file(&self.draft);
         }
+    }
+
+    /// Compte rendu non envoyé : le brouillon reste sur ce PC.
+    pub fn discard(self, emit: &Emit) {
+        emit(PageMsg::toast(format!(
+            "Compte rendu non envoyé. Brouillon gardé sur ce PC : {}",
+            self.draft.display()
+        )));
     }
 }
 
@@ -557,6 +622,34 @@ fn linked_text(linked: usize) -> String {
     }
 }
 
+impl Save {
+    /// Destination, en clair pour la page.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Local { folder, links } => {
+                format!("Dossier : {}{}", folder.display(), links_text(links.len()))
+            }
+            Self::GitHub {
+                repo,
+                folder,
+                links,
+                ..
+            } => format!(
+                "Coffre GitHub ({repo}) : {folder}{}",
+                links_text(links.len())
+            ),
+        }
+    }
+}
+
+fn links_text(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => ", avec un lien dans la fiche projet".into(),
+        n => format!(", avec un lien dans {n} fiches projet"),
+    }
+}
+
 /// Où enregistrer le compte rendu.
 pub enum Save {
     /// Dossier de ce PC ; lien ajouté aux fiches projet `links`.
@@ -565,12 +658,24 @@ pub enum Save {
         links: Vec<PathBuf>,
     },
     /// Coffre GitHub : `folder` et `links` relatifs au dépôt. En cas
-    /// d'échec, le compte rendu est gardé dans `fallback`.
+    /// d'échec, le compte rendu reste dans le brouillon.
     GitHub {
         repo: String,
         token: String,
         folder: String,
         links: Vec<String>,
-        fallback: PathBuf,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_report;
+
+    #[test]
+    fn splits_before_transcript() {
+        let (head, tail) = split_report("# R\n\nRésumé\n\n## Transcription\n\nMoi : bonjour");
+        assert_eq!(head, "# R\n\nRésumé");
+        assert_eq!(tail, "\n\n## Transcription\n\nMoi : bonjour");
+        assert_eq!(split_report("sans"), ("sans", ""));
+    }
 }

@@ -91,6 +91,11 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 .pick .projs button.old{opacity:.55}
 .pick .none{color:var(--muted)}
 .pick select{height:28px;max-width:220px;border-radius:8px;border:1px solid var(--line);background:var(--chip);color:var(--text);font:inherit;font-size:13px;padding:0 6px}
+#review{position:fixed;inset:0;background:rgba(10,10,14,.72);display:flex;align-items:center;justify-content:center;padding:16px;z-index:6}
+#review[hidden]{display:none}
+#review .pp{width:min(980px,100%)}
+#rvtext{width:100%;min-height:52vh;resize:vertical;background:var(--chip);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font:14px/1.55 ui-monospace,Consolas,monospace}
+#rvdest{font-size:13px;color:var(--soft)}
 #prep{position:fixed;inset:0;background:rgba(10,10,14,.72);display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
 #prep[hidden]{display:none}
 .pp{width:min(760px,100%);max-height:calc(100vh - 32px);overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:22px 24px;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
@@ -203,6 +208,15 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
       </div>
     </details>
     <div class="foot"><span class="grow" id="size" hidden></span><button id="nocontext" hidden>Sans contexte</button><button id="go" hidden>Démarrer</button><button class="primary" id="closeprep">Fermer</button></div>
+  </div>
+</div>
+<div id="review" hidden role="dialog" aria-modal="true" aria-labelledby="rvtitle">
+  <div class="pp">
+    <h3 id="rvtitle">Compte rendu à valider</h3>
+    <p class="sub">Relisez et corrigez si besoin : résumé, décisions, actions, ce qui est à écrire. Rien n'est envoyé au coffre avant « Valider ». La transcription est ajoutée à la fin, telle quelle.</p>
+    <div id="rvdest"></div>
+    <textarea id="rvtext" spellcheck="true"></textarea>
+    <div class="foot"><button id="rvdiscard">Ne pas envoyer</button><button class="primary" id="rvsave">Valider et envoyer au coffre</button></div>
   </div>
 </div>
 <div id="toast" hidden></div>
@@ -335,7 +349,11 @@ window.reunion = { receive(m) {
   }
 }};
 
-$('toggle').onclick = () => running ? (live ? send({cmd:'stop'}) : setState({running:false})) : startNow();
+$('toggle').onclick = () => running ? (live ? send({cmd:'stop'}) : demoStop()) : startNow();
+function demoStop() {
+  setState({running:false});
+  window.reunion.receive({type:'review', dest:'Coffre GitHub (exemple/coffre) : clients/boulangerie-martin/reunions, avec un lien dans la fiche projet', text:'---\ntype: reunion\ndate: 2026-12-14\nclients: [boulangerie-martin]\nprojets: [martin-boutique]\n---\n\n# Réunion du 2026-12-14_14h00 : Boulangerie Martin · Boutique en ligne\n\n## Résumé\n\nMenu du haut introuvable depuis le thème « bloc » ; lenteur sur mobile ; boutique souhaitée avant avril.\n\n## Décisions\n\n- Boutique en ligne : devis à envoyer cette semaine.\n\n## Actions\n\n- [ ] Bastien : corriger le menu du haut.\n- [ ] Claire : liste des produits et variantes.'});
+}
 $('help').onclick = () => send({cmd:'help'});
 document.querySelectorAll('[data-q]').forEach((b) => b.onclick = () => send({cmd:'quick', kind:b.dataset.q}));
 $('folder').onclick = () => send({cmd:'open_folder'});
@@ -590,6 +608,8 @@ function startNow() {
   demo();
 }
 $('settings').onclick = openPrep;
+$('rvsave').onclick = () => { $('review').hidden = true; if (live) send({cmd:'save_report', text:$('rvtext').value}); else toast('Compte rendu envoyé (exemple).', false); };
+$('rvdiscard').onclick = () => { if (!confirm('Ne pas envoyer ce compte rendu au coffre ? Un brouillon reste sur ce PC.')) return; $('review').hidden = true; send({cmd:'discard_report'}); };
 $('closeprep').onclick = closePrep;
 $('glogin').onclick = () => send({cmd:'google_login'});
 document.addEventListener('click', (e) => { const a = e.target.closest('[data-link]'); if (a) { e.preventDefault(); send({cmd:'link', name:a.dataset.link}); } });
@@ -600,6 +620,7 @@ window.reunion.receive = (m) => {
     case 'catalog': CAT = m.data; picked.splice(0, picked.length, ...picked.filter((p) => p.kind === 'client' ? cl(p.id) : pr(p.id))); fillPick(); if (!$('prep').hidden) renderPrep(); break;
     case 'preview': PREVIEW = m.data; if (!$('prep').hidden) renderPrep(); break;
     case 'context': setContextLabel(m.label); break;
+    case 'review': $('rvtext').value = m.text || ''; $('rvdest').textContent = 'Envoi vers : ' + (m.dest || ''); $('review').hidden = false; $('rvtext').focus(); $('rvtext').setSelectionRange(0, 0); $('rvtext').scrollTop = 0; break;
     default: receiveBase(m);
   }
 };
