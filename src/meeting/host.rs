@@ -496,13 +496,16 @@ impl MeetingHost {
             };
         };
         let folder = vault.meeting_folder(self.context_client.as_deref());
-        let links = vault.project_files(&self.context_projets);
+        let links = vault.project_journals(&self.context_projets);
         match github {
             Some((repo, token)) => Save::GitHub {
                 repo,
                 token,
                 folder: vault.rel(&folder),
-                links: links.iter().map(|l| vault.rel(l)).collect(),
+                links: links
+                    .iter()
+                    .map(|(l, slug)| (vault.rel(l), slug.clone()))
+                    .collect(),
             },
             None => Save::Local { folder, links },
         }

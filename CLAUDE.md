@@ -174,11 +174,14 @@ Pistes notées, non planifiées.
     (mis à jour toutes les 10 min environ) + les 10 dernières minutes mot à
     mot. Plus, plus tard, les fiches du coffre. Partie fixe en tête de la
     consigne pour profiter du cache du fournisseur.
-  - *Analyse automatique* : toutes les 30 à 45 s de parole, et aussitôt
-    qu'un intervenant pose une question. N'ajoute que des cartes *nouvelles*
-    (la liste des cartes déjà montrées est jointe), au plus 3, ou rien.
-    Types : question posée (+ réponse possible), point important, idée,
-    à lui demander, point oublié, décision ou action.
+  - *Analyse automatique* (revue le 15/12 après une vraie réunion : trop de
+    texte, trop petit, impossible à lire en parlant) : l'IA intervient
+    rarement, au plus une carte toutes les 5 minutes (analyse au plus toutes
+    les 90 s de parole), et seulement si c'est important ; sinon rien.
+    Trois types : à faire valider, idée, oubli ou contradiction avec le
+    coffre. Carte sans clic : titre de 2-3 mots en gros, puis une phrase ou
+    2-3 puces. Seules les 3 dernières cartes restent en grand. Les boutons
+    et « Demander » répondent aussi en quelques mots.
   - *Aide-moi* : l'IA repère dans les dernières minutes la question ou le
     problème en cours et propose une solution concrète, pas à pas (ex. le
     client ne trouve pas un réglage de WordPress → le chemin exact).
@@ -238,8 +241,11 @@ Pistes notées, non planifiées.
     GitHub (clé avec « Contents : Read and write ») ; Obsidian Git le
     récupère ensuite sur le PC. Sans dépôt réglé : dossier `coffre_dossier`.
     En cas d'échec ou sans coffre : `%APPDATA%\Dictia\reunions\`. Un seul compte rendu par
-    réunion ; chaque fiche projet choisie reçoit un lien `[[compte rendu]]`
-    dans sa rubrique « ## Réunions » (choix de Bastien, 14/12). En-tête `type: reunion`, `date`,
+    réunion, noté en haut du journal de chaque projet choisi
+    (`<slug>.journal.md`, entrée datée `## AAAA-MM-JJ`, `derniere_maj`) :
+    règle du coffre « trois fichiers par projet » du 15/12, la fiche reste
+    courte. L'assistant lit la fiche et `<slug>.taches.md`, jamais le
+    journal. En-tête `type: reunion`, `date`,
     `clients`, `projets`) : résumé, décisions, actions, questions en suspens,
     puis, avec un dossier : nouvelles demandes par tableau (mêmes colonnes,
     et lignes prêtes à coller dans Google Sheets), entrées à ajouter au

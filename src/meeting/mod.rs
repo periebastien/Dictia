@@ -518,24 +518,25 @@ pub const SYSTEM: &str = "Tu es l'assistant discret de l'utilisateur pendant une
 (appel WhatsApp, Google Meet…), qui se déroule en français. Tu reçois la transcription \
 automatique en direct : « Moi » est l'utilisateur, « Autres » regroupe ses interlocuteurs \
 (le son de son PC). La transcription peut contenir des mots mal reconnus : interprète le sens. \
-Tes réponses s'affichent sur son écran pendant qu'il parle : elles doivent se lire en \
-quelques secondes. Sois concret, précis et utile ; pas de politesse ni de préambule ; \
-texte brut, sans Markdown (ni astérisques, ni #).";
+Tes réponses s'affichent en gros sur son écran pendant qu'il parle : il ne peut pas lire \
+et discuter en même temps. Écris très court : quelques mots par ligne, style \
+télégraphique, jamais de pavé. Sois concret et précis ; pas de politesse ni de \
+préambule ; texte brut, sans Markdown (ni astérisques, ni #).";
 
-pub const ANALYSIS: &str = "Propose au plus 3 cartes NOUVELLES, utiles maintenant. \
-Concentre-toi sur les derniers échanges en tenant compte de toute la réunion. Ne répète \
-ni les cartes déjà proposées (liste ci-dessous) ni leur idée. Format strict : une carte par \
-ligne, « TYPE | texte », TYPE étant l'un de : QUESTION (question posée par un interlocuteur, \
-suivie d'une réponse possible), POINT (point important à retenir), IDEE (idée ou conseil à \
-proposer), DEMANDER (question que je devrais lui poser), OUBLI (point resté sans réponse), \
-DECISION (décision ou action convenue, avec qui et quand). Une ou deux phrases par carte. \
-Si rien de neuf ne mérite d'être signalé, réponds exactement : RIEN";
+pub const ANALYSIS: &str = "N'interviens que si c'est vraiment important : dans le doute, \
+réponds RIEN. Au plus UNE carte, NOUVELLE (ni une carte déjà proposée, ni son idée : liste \
+ci-dessous). Format strict, sur une ligne : « TYPE | titre | détail ». TYPE est l'un de : \
+VALIDER (point à faire valider maintenant par mon interlocuteur : prix, date, choix…), \
+IDEE (idée supplémentaire forte, qui donne à réfléchir), OUBLI (point oublié avant la fin, \
+ou contradiction avec le dossier du coffre). Titre : 2 ou 3 mots, lisible d'un coup d'œil. \
+Détail : une phrase courte, ou 2 à 3 puces de quelques mots séparées par « ; », ou rien. \
+Si rien ne mérite d'interrompre, réponds exactement : RIEN";
 
 pub const HELP: &str = "Aide-moi maintenant. Repère dans les dernières minutes la \
 question, le problème ou le besoin en cours (surtout ceux de mes interlocuteurs) et \
-donne-moi directement une solution concrète que je peux dire ou faire : étapes numérotées, \
-chemins de menus exacts, chiffres, formulations prêtes à dire. Première ligne : le sujet en \
-quelques mots. Au plus 10 lignes.";
+donne-moi directement une solution concrète que je peux dire ou faire. Première ligne : le \
+sujet en 3 à 6 mots. Puis au plus 5 lignes de quelques mots : étapes numérotées, chemins de \
+menus exacts, chiffres, phrase prête à dire.";
 
 pub const SUMMARY: &str = "La réunion est terminée. Rédige son compte rendu en Markdown, \
 factuel et concis, avec ces sections : ## Résumé (5 lignes au plus), ## Décisions, \
@@ -642,25 +643,25 @@ pub fn quick_request(kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match kind {
         "questions" => (
             "questions",
-            "Propose 3 à 5 questions de relance pertinentes que je peux poser maintenant à mes \
+            "Propose 3 questions de relance que je peux poser maintenant à mes \
              interlocuteurs, pour faire avancer la discussion. Une par ligne, numérotées, \
-             formulées prêtes à dire.",
+             quelques mots chacune, prêtes à dire.",
         ),
         "rattraper" => (
             "rattraper",
             "Je n'ai pas suivi la dernière minute environ (regarde les heures). Résume-la en \
-             3 à 5 lignes : qui a dit quoi, et ce qu'on attend de moi maintenant.",
+             3 lignes de quelques mots : qui a dit quoi, et ce qu'on attend de moi.",
         ),
         "resume" => (
             "synthese",
-            "Résume la réunion jusqu'ici en 5 à 8 lignes : sujets abordés, positions de chacun, \
-             décisions prises et points en suspens.",
+            "Résume la réunion jusqu'ici en 5 lignes au plus, quelques mots chacune : \
+             décisions prises, puis points en suspens.",
         ),
         "actions" => (
             "actions",
-            "Liste les actions convenues jusqu'ici, une par ligne : qui, quoi, pour quand. \
-             Ajoute à la fin les actions probables mais non dites, marquées « (à confirmer) ». \
-             S'il n'y en a aucune, dis-le en une ligne.",
+            "Liste les actions convenues jusqu'ici, une par ligne, en quelques mots : qui, \
+             quoi, quand. Ajoute à la fin les actions probables mais non dites, marquées \
+             « (à confirmer) ». S'il n'y en a aucune, dis-le en une ligne.",
         ),
         _ => return None,
     })
@@ -689,14 +690,14 @@ pub fn analysis_request(previous: &[(String, String)]) -> String {
 /// Question libre de l'utilisateur.
 pub fn ask_request(question: &str) -> String {
     format!(
-        "Ma question (réponds en t'appuyant sur la réunion si c'est utile, de façon courte \
-         et concrète) : {}",
+        "Ma question (réponds en t'appuyant sur la réunion si c'est utile, en quelques mots, \
+         au plus 5 lignes courtes) : {}",
         question.trim()
     )
 }
 
-/// Carte lue dans une ligne « TYPE | texte » ; `None` pour `RIEN` ou une
-/// ligne illisible.
+/// Carte lue dans une ligne « TYPE | titre | détail » ; `None` pour `RIEN`
+/// ou une ligne illisible. Texte rendu : le titre, puis le détail à la ligne.
 pub fn parse_card(line: &str) -> Option<(&'static str, String)> {
     let line = line.trim().trim_start_matches(['-', '*', '•']).trim();
     let (kind, text) = line.split_once('|').or_else(|| line.split_once(':'))?;
@@ -707,16 +708,24 @@ pub fn parse_card(line: &str) -> Option<(&'static str, String)> {
         .replace(['É', 'È'], "E")
         .as_str()
     {
-        "QUESTION" => "question",
-        "POINT" => "point",
+        "VALIDER" | "DECISION" | "DEMANDER" => "valider",
         "IDEE" => "idee",
-        "DEMANDER" => "demander",
         "OUBLI" => "oubli",
-        "DECISION" => "decision",
         _ => return None,
     };
-    let text = text.trim();
-    (!text.is_empty()).then(|| (kind, text.to_owned()))
+    let (title, detail) = text.split_once('|').unwrap_or((text, ""));
+    let (title, detail) = (title.trim(), detail.trim());
+    if title.is_empty() {
+        return None;
+    }
+    Some((
+        kind,
+        if detail.is_empty() {
+            title.to_owned()
+        } else {
+            format!("{title}\n{detail}")
+        },
+    ))
 }
 
 /// Découpe le flux de l'IA en lignes complètes.
@@ -1021,16 +1030,20 @@ mod tests {
     #[test]
     fn parses_cards() {
         assert_eq!(
-            parse_card("QUESTION | Prix ? Réponse : 500 €"),
-            Some(("question", "Prix ? Réponse : 500 €".into()))
+            parse_card("VALIDER | Prix 2027 | Découverte : 70 ou 80 € ?"),
+            Some(("valider", "Prix 2027\nDécouverte : 70 ou 80 € ?".into()))
         );
         assert_eq!(
             parse_card("- **IDÉE** | Proposer un devis"),
             Some(("idee", "Proposer un devis".into()))
         );
+        assert_eq!(
+            parse_card("OUBLI | Acompte | "),
+            Some(("oubli", "Acompte".into()))
+        );
         assert_eq!(parse_card("RIEN"), None);
-        assert_eq!(parse_card("AUTRE | x"), None);
-        assert_eq!(parse_card("POINT |  "), None);
+        assert_eq!(parse_card("POINT | x"), None);
+        assert_eq!(parse_card("IDEE |  "), None);
     }
 
     #[test]
@@ -1045,7 +1058,7 @@ mod tests {
     #[test]
     fn analysis_request_lists_previous_cards() {
         assert_eq!(analysis_request(&[]), ANALYSIS);
-        let r = analysis_request(&[("point".into(), "Lenteur".into())]);
-        assert!(r.ends_with("Cartes déjà proposées :\n- point | Lenteur\n"));
+        let r = analysis_request(&[("idee".into(), "Lenteur".into())]);
+        assert!(r.ends_with("Cartes déjà proposées :\n- idee | Lenteur\n"));
     }
 }

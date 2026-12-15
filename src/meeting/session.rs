@@ -29,11 +29,12 @@ pub struct SourceSpec {
     pub threshold_db: f32,
 }
 
-/// Quand lancer l'analyse automatique.
-const FIRST_AFTER_CHARS: usize = 250;
-const MIN_NEW_CHARS: usize = 80;
-const PERIOD: Duration = Duration::from_secs(40);
-const AFTER_QUESTION: Duration = Duration::from_secs(8);
+/// Quand lancer l'analyse automatique : l'IA intervient rarement (choix de
+/// Bastien, 15/12), au plus une carte toutes les 5 minutes.
+const FIRST_AFTER_CHARS: usize = 1_200;
+const MIN_NEW_CHARS: usize = 400;
+const PERIOD: Duration = Duration::from_secs(90);
+const CARD_GAP: Duration = Duration::from_secs(300);
 
 struct Inner {
     emit: Emit,
@@ -47,6 +48,8 @@ struct Inner {
     started_ms: u64,
     /// Une question d'un interlocuteur attend une analyse.
     question_at: Mutex<Option<Instant>>,
+    /// Dernière carte proposée par l'analyse automatique.
+    last_card: Mutex<Option<Instant>>,
     /// Dossier de la réunion (fiches et tableaux), dans la partie fixe de la
     /// consigne.
     context: Context,
@@ -87,6 +90,7 @@ impl Meeting {
             stopped: AtomicBool::new(false),
             started_ms,
             question_at: Mutex::new(None),
+            last_card: Mutex::new(None),
             context: Arc::default(),
             brief: Mutex::default(),
             rt: rt.clone(),
@@ -126,18 +130,18 @@ impl Meeting {
                     tick.tick().await;
                     let chars = inner.transcript.lock().map_or(0, |t| t.chars());
                     let new = chars.saturating_sub(analyzed_chars);
-                    let question = inner
-                        .question_at
+                    let quiet = inner
+                        .last_card
                         .lock()
                         .ok()
-                        .and_then(|q| *q)
-                        .is_some_and(|at| at.elapsed() >= Duration::from_millis(1500))
-                        && last.elapsed() >= AFTER_QUESTION;
-                    let due = if analyzed_chars == 0 {
-                        chars >= FIRST_AFTER_CHARS || (question && chars > 0)
-                    } else {
-                        new >= MIN_NEW_CHARS && (last.elapsed() >= PERIOD || question)
-                    };
+                        .and_then(|c| *c)
+                        .is_none_or(|at| at.elapsed() >= CARD_GAP);
+                    let due = quiet
+                        && if analyzed_chars == 0 {
+                            chars >= FIRST_AFTER_CHARS
+                        } else {
+                            new >= MIN_NEW_CHARS && last.elapsed() >= PERIOD
+                        };
                     if due && !inner.analyzing.load(Ordering::SeqCst) {
                         if let Ok(mut q) = inner.question_at.lock() {
                             *q = None;
@@ -337,8 +341,11 @@ impl Inner {
         let mut count = 0;
         let mut show = |line: &str| {
             if let Some((kind, text)) = parse_card(line) {
-                if count < 3 {
+                if count < 1 {
                     count += 1;
+                    if let Ok(mut l) = self.last_card.lock() {
+                        *l = Some(Instant::now());
+                    }
                     if let Ok(mut c) = self.cards.lock() {
                         c.push((kind.to_owned(), text.clone()));
                     }
@@ -533,8 +540,8 @@ impl Pending {
                                 Ok(()) => true,
                                 Err(e) => {
                                     log::warn!(
-                                        "lien vers la réunion dans {} : {e}",
-                                        fiche.display()
+                                        "réunion dans le journal {} : {e}",
+                                        fiche.0.display()
                                     );
                                     false
                                 }
@@ -605,11 +612,13 @@ impl Pending {
     }
 }
 
-/// Ajoute à une fiche projet le lien vers le compte rendu `note`.
-fn link_fiche(fiche: &std::path::Path, note: &str) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(fiche)?;
-    match super::vault::add_meeting_link(&text, note) {
-        Some(new) => std::fs::write(fiche, new),
+/// Note le compte rendu `note` en haut du journal d'un projet.
+fn link_fiche(journal: &(PathBuf, String), note: &str) -> std::io::Result<()> {
+    let (path, slug) = journal;
+    let text = std::fs::read_to_string(path).ok();
+    let date = note.get(..10).unwrap_or(note);
+    match super::vault::add_journal_entry(text.as_deref(), note, date, slug) {
+        Some(new) => std::fs::write(path, new),
         None => Ok(()),
     }
 }
@@ -617,8 +626,8 @@ fn link_fiche(fiche: &std::path::Path, note: &str) -> std::io::Result<()> {
 fn linked_text(linked: usize) -> String {
     match linked {
         0 => String::new(),
-        1 => " (lien ajouté à la fiche projet)".into(),
-        n => format!(" (lien ajouté à {n} fiches projet)"),
+        1 => " (noté dans le journal du projet)".into(),
+        n => format!(" (noté dans le journal de {n} projets)"),
     }
 }
 
@@ -645,17 +654,18 @@ impl Save {
 fn links_text(n: usize) -> String {
     match n {
         0 => String::new(),
-        1 => ", avec un lien dans la fiche projet".into(),
-        n => format!(", avec un lien dans {n} fiches projet"),
+        1 => ", et noté en haut du journal du projet".into(),
+        n => format!(", et noté en haut du journal de {n} projets"),
     }
 }
 
 /// Où enregistrer le compte rendu.
 pub enum Save {
-    /// Dossier de ce PC ; lien ajouté aux fiches projet `links`.
+    /// Dossier de ce PC ; compte rendu noté dans les journaux de projet
+    /// `links` (chemin du journal, slug du projet).
     Local {
         folder: PathBuf,
-        links: Vec<PathBuf>,
+        links: Vec<(PathBuf, String)>,
     },
     /// Coffre GitHub : `folder` et `links` relatifs au dépôt. En cas
     /// d'échec, le compte rendu reste dans le brouillon.
@@ -663,7 +673,7 @@ pub enum Save {
         repo: String,
         token: String,
         folder: String,
-        links: Vec<String>,
+        links: Vec<(String, String)>,
     },
 }
 

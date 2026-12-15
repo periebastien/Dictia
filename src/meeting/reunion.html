@@ -68,10 +68,17 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
 .card .k{font-size:12px;font-weight:600;margin-bottom:3px;display:flex;justify-content:space-between;gap:8px}
 .card .k i{font-style:normal;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
-.card .x{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14.5px;line-height:1.5;color:#E4E4E7}
+.card .x{white-space:pre-wrap;overflow-wrap:anywhere;font-size:18px;line-height:1.45;color:#E4E4E7}
+.card .x .t{font-size:24px;font-weight:700;line-height:1.2;color:var(--text);white-space:normal}
+.card .x ul{margin:6px 0 0;padding-left:22px;white-space:normal}
+.card .x .s{margin-top:6px;white-space:normal}
+.card.old{opacity:.55;padding:6px 10px}
+.card.old .x{font-size:13.5px}
+.card.old .x .t{font-size:15px}
+.card.old .x ul,.card.old .x .s{display:none}
 .card.new{animation:in .35s ease-out}
 @keyframes in{from{opacity:0;transform:translateY(-4px)}}
-.k.question{color:var(--them)}.k.point{color:var(--accent)}.k.idee{color:var(--green)}.k.demander{color:#FACC15}.k.oubli{color:#F472B6}.k.decision{color:var(--violet)}.k.aide,.k.reponse{color:var(--accent)}.k.resume,.k.synthese,.k.rattraper{color:var(--soft)}.k.questions{color:#FACC15}.k.actions{color:var(--violet)}
+.k.valider{color:#FACC15}.card.valider{border-color:rgba(250,204,21,.55)}.card.idee{border-color:rgba(52,211,153,.45)}.card.oubli{border-color:rgba(244,114,182,.5)}.k.question{color:var(--them)}.k.point{color:var(--accent)}.k.idee{color:var(--green)}.k.demander{color:#FACC15}.k.oubli{color:#F472B6}.k.decision{color:var(--violet)}.k.aide,.k.reponse{color:var(--accent)}.k.resume,.k.synthese,.k.rattraper{color:var(--soft)}.k.questions{color:#FACC15}.k.actions{color:var(--violet)}
 .card.aide,.card.reponse,.card.questions,.card.rattraper,.card.synthese,.card.actions{border-color:rgba(245,158,11,.5)}
 .card .x .h{font-weight:600;color:var(--text);margin-top:8px}
 .card .x .h:first-child{margin-top:0}
@@ -226,7 +233,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);min-h
 const $ = (id) => document.getElementById(id);
 const live = !!(window.ipc && window.ipc.postMessage);
 const send = (m) => { if (live) window.ipc.postMessage(JSON.stringify(m)); };
-const KINDS = {questions:'Questions à poser',rattraper:'La dernière minute',synthese:'Résumé jusqu\'ici',actions:'Actions à faire',question:'Question posée',point:'Point important',idee:'Idée',demander:'À lui demander',oubli:'Point oublié',decision:'Décision / action',aide:'Aide-moi',reponse:'Réponse',resume:'Compte rendu'};
+const KINDS = {questions:'Questions à poser',rattraper:'La dernière minute',synthese:'Résumé jusqu\'ici',actions:'Actions à faire',question:'Question posée',point:'Point important',idee:'Idée',demander:'À lui demander',oubli:'Oubli ou contradiction',decision:'Décision / action',valider:'À faire valider',aide:'Aide-moi',reponse:'Réponse',resume:'Compte rendu'};
 let running = false, started = 0, tick = null;
 const partial = {};
 const cards = {};
@@ -303,8 +310,29 @@ function card(m) {
   if (m.delta) x.textContent += m.delta;
   if (m.text != null) x.textContent = m.text;
   el.classList.toggle('busy', !!m.busy);
+  if (SHORT.includes(m.kind)) shortCard(x);
   // Réponse terminée : titres Markdown (« ## ») et gras lisibles.
-  if (!m.busy) pretty(x);
+  else if (!m.busy) pretty(x);
+  // Seules les 3 dernières cartes restent en grand.
+  [...$('cards').children].forEach((c, i) => c.classList.toggle('old', i >= 3));
+}
+// Carte de l'analyse automatique : titre en gros, puis une phrase ou des
+// puces (séparées par « ; »), toujours visibles.
+const SHORT = ['valider', 'idee', 'oubli'];
+function shortCard(x) {
+  const [title, ...rest] = x.textContent.split('\n');
+  const detail = rest.join(' ').trim();
+  const t = document.createElement('div'); t.className = 't'; t.textContent = title;
+  const parts = [t];
+  if (detail) {
+    const items = detail.split(/\s*;\s*/).filter(Boolean);
+    if (items.length > 1) {
+      const ul = document.createElement('ul');
+      items.forEach((it) => { const li = document.createElement('li'); li.textContent = it; ul.appendChild(li); });
+      parts.push(ul);
+    } else { const d = document.createElement('div'); d.className = 's'; d.textContent = detail; parts.push(d); }
+  }
+  x.replaceChildren(...parts);
 }
 function pretty(x) {
   const text = x.textContent;
@@ -379,11 +407,10 @@ function demo() {
   ];
   talk.forEach(([who,text,min]) => R({type:'line', who, text, at_ms:at(min)}));
   R({type:'partial', who:'moi', text:'Pour la boutique, il faudrait déjà que je voie combien de produits'});
-  R({type:'card', id:'c1', kind:'point', at_ms:at(8.5), text:"Lenteur sur mobile signalée par ses clients : à traiter en priorité, ça touche directement les ventes."});
-  R({type:'card', id:'c2', kind:'question', at_ms:at(12.2), text:"« Boutique avant avril ? » Réponse possible : oui pour une boutique simple (WooCommerce, moins de 50 produits) si le contenu est prêt mi-février."});
-  R({type:'card', id:'c3', kind:'demander', at_ms:at(12.4), text:"Combien de produits, avec quelles variantes (tailles, couleurs) ? Paiement en ligne ou retrait sur place ?"});
-  R({type:'card', id:'c4', kind:'oubli', at_ms:at(12.5), text:"Le menu du haut n'a pas eu de solution : à reprendre avant la fin de l'appel."});
-  R({type:'card', id:'c5', kind:'aide', at_ms:at(13.8), text:"Menu du haut introuvable depuis le passage à un thème « bloc » :\n1. Apparence › Éditeur.\n2. Modèles › En-tête.\n3. Cliquer sur le bloc Navigation pour modifier les liens.\nAvec un thème classique, c'est Apparence › Menus."});
+  R({type:'card', id:'c1', kind:'valider', at_ms:at(8.5), text:"Délai boutique\nAvril possible si contenu prêt mi-février ?"});
+  R({type:'card', id:'c2', kind:'idee', at_ms:at(12.2), text:"Boutique simple\nWooCommerce ; moins de 50 produits ; retrait sur place"});
+  R({type:'card', id:'c4', kind:'oubli', at_ms:at(12.5), text:"Menu du haut\nPas encore de solution."});
+  R({type:'card', id:'c5', kind:'aide', at_ms:at(13.8), text:"Menu du haut (thème bloc)\n1. Apparence › Éditeur\n2. Modèles › En-tête\n3. Bloc Navigation"});
 }
 
 // ---- Préparer la réunion ----

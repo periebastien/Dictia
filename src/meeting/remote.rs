@@ -16,7 +16,7 @@ use serde_json::Value;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
-use super::vault::{add_meeting_link, extract_archive, truncate};
+use super::vault::{add_journal_entry, extract_archive, truncate};
 
 /// Fichier qui garde la version du coffre copiée.
 const COMMIT_FILE: &str = ".commit";
@@ -140,13 +140,14 @@ fn api_path(path: &str) -> String {
     path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
 
-/// Contenu d'un fichier texte du dépôt et sa version (`sha`).
+/// Contenu d'un fichier texte du dépôt et sa version (`sha`) ; `None` s'il
+/// n'existe pas.
 async fn get_file(
     client: &reqwest::Client,
     repo: &str,
     token: &str,
     path: &str,
-) -> Result<(String, String)> {
+) -> Result<Option<(String, String)>> {
     let response = client
         .get(format!(
             "https://api.github.com/repos/{repo}/contents/{}",
@@ -158,6 +159,9 @@ async fn get_file(
         .send()
         .await
         .context("connexion à GitHub")?;
+    if response.status().as_u16() == 404 {
+        return Ok(None);
+    }
     if !response.status().is_success() {
         bail!("{path} : {}", github_error(response.status().as_u16()));
     }
@@ -170,7 +174,7 @@ async fn get_file(
         .filter(|c| !c.is_whitespace())
         .collect();
     let bytes = BASE64.decode(raw).context("contenu GitHub illisible")?;
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), sha))
+    Ok(Some((String::from_utf8_lossy(&bytes).into_owned(), sha)))
 }
 
 /// Crée ou remplace (avec `sha`) un fichier du dépôt : un commit par appel.
@@ -208,9 +212,10 @@ async fn put_file(
     Ok(())
 }
 
-/// Dépose le compte rendu `folder/name.md` dans le coffre GitHub et ajoute
-/// un lien vers lui dans chaque fiche projet `links`. Renvoie le nombre de
-/// fiches reliées ; une fiche en échec est signalée dans le journal.
+/// Dépose le compte rendu `folder/name.md` dans le coffre GitHub et le note
+/// en haut du journal de chaque projet (`journals` : chemin du journal et
+/// slug du projet). Renvoie le nombre de journaux mis à jour ; un échec est
+/// signalé dans le journal de Dictia.
 pub async fn save_meeting(
     client: &reqwest::Client,
     repo: &str,
@@ -218,7 +223,7 @@ pub async fn save_meeting(
     folder: &str,
     name: &str,
     text: &str,
-    links: &[String],
+    journals: &[(String, String)],
 ) -> Result<usize> {
     if !valid_repo(repo) {
         bail!("nom de dépôt invalide : « {repo} »");
@@ -235,18 +240,20 @@ pub async fn save_meeting(
     )
     .await?;
     let mut linked = 0;
-    for fiche in links {
+    let date = name.get(..10).unwrap_or(name);
+    for (journal, slug) in journals {
         let result = async {
-            let (current, sha) = get_file(client, repo, token, fiche).await?;
-            if let Some(new) = add_meeting_link(&current, name) {
+            let current = get_file(client, repo, token, journal).await?;
+            let text = current.as_ref().map(|(t, _)| t.as_str());
+            if let Some(new) = add_journal_entry(text, name, date, slug) {
                 put_file(
                     client,
                     repo,
                     token,
-                    fiche,
+                    journal,
                     &new,
-                    &format!("Réunion : lien vers {name}"),
-                    Some(&sha),
+                    &format!("Réunion : journal de {slug}"),
+                    current.as_ref().map(|(_, sha)| sha.as_str()),
                 )
                 .await?;
             }
@@ -255,7 +262,7 @@ pub async fn save_meeting(
         .await;
         match result {
             Ok(()) => linked += 1,
-            Err(e) => log::warn!("lien vers la réunion dans {fiche} : {e:#}"),
+            Err(e) => log::warn!("réunion dans le journal {journal} : {e:#}"),
         }
     }
     Ok(linked)

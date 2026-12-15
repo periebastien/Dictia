@@ -235,40 +235,99 @@ fn markdown_files(root: &Path, excluded: &[String]) -> Vec<PathBuf> {
 /// (ou à la racine du coffre si aucun client n'est choisi).
 pub const MEETINGS: &str = "reunions";
 
-/// Ajoute le lien `[[note]]` vers un compte rendu dans la rubrique
-/// « ## Réunions » d'une fiche (créée à la fin si absente), le plus récent en
-/// haut. Rien n'est fait si le lien y est déjà.
-pub fn add_meeting_link(text: &str, note: &str) -> Option<String> {
+/// Ajoute le compte rendu `[[note]]` au journal d'un projet
+/// (`<slug>.journal.md`), en haut, sous le titre daté `## date` (créé s'il
+/// n'est pas déjà le premier), et met `derniere_maj` à jour. Sans journal
+/// (`text` vide), le fichier est créé. Rien n'est fait si le lien y est déjà.
+pub fn add_journal_entry(text: Option<&str>, note: &str, date: &str, slug: &str) -> Option<String> {
     let link = format!("[[{note}]]");
+    let item = format!("- Réunion : compte rendu {link}");
+    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+        return Some(format!(
+            "---\ntype: journal\nprojet: {slug}\nderniere_maj: {date}\n---\n\n# Journal : \
+             [[{slug}]]\n\n> Historique du projet. Les nouvelles entrées s'ajoutent EN HAUT.\n\n\
+             ## {date}\n{item}\n"
+        ));
+    };
     if text.contains(&link) {
         return None;
     }
-    let item = format!("- {link}");
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut pos = 0;
-    for line in text.split_inclusive('\n') {
-        pos += line.len();
-        let t = line.trim();
-        let title = t.trim_start_matches('#').trim().to_lowercase();
-        if t.starts_with("##") && (title == "réunions" || title == "reunions") {
-            let mut out = text[..pos].to_owned();
-            if !out.ends_with('\n') {
-                out.push_str(nl);
-            }
-            let rest = &text[pos..];
-            // Ligne vide sous le titre conservée.
-            let blank = rest.len() - rest.trim_start_matches(['\r', '\n']).len();
-            let blank = rest[..blank].split_inclusive('\n').next().unwrap_or("");
-            out.push_str(blank);
-            out.push_str(&item);
-            out.push_str(nl);
-            out.push_str(&rest[blank.len()..]);
-            return Some(out);
+    // Date de mise à jour dans l'en-tête.
+    let mut out = String::with_capacity(text.len() + item.len() + 32);
+    let mut in_front = false;
+    let mut front_done = false;
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        let t = line.trim_end();
+        if i == 0 && t == "---" {
+            in_front = true;
+        } else if in_front && !front_done && t == "---" {
+            front_done = true;
+        } else if in_front && !front_done && t.starts_with("derniere_maj:") {
+            out.push_str(&format!("derniere_maj: {date}{nl}"));
+            continue;
         }
+        out.push_str(line);
     }
-    let mut out = text.trim_end().to_owned();
-    out.push_str(&format!("{nl}{nl}## Réunions{nl}{nl}{item}{nl}"));
-    Some(out)
+    // Première entrée datée (titre « ## »), hors en-tête.
+    let body_start = if front_done {
+        let mut n = 0;
+        let mut seen = 0;
+        for line in out.split_inclusive('\n') {
+            n += line.len();
+            if line.trim_end() == "---" {
+                seen += 1;
+                if seen == 2 {
+                    break;
+                }
+            }
+        }
+        n
+    } else {
+        0
+    };
+    let mut pos = body_start;
+    let mut heading: Option<(usize, String)> = None;
+    for line in out[body_start..].split_inclusive('\n') {
+        if line.starts_with("## ") {
+            heading = Some((pos, line.trim_end().to_owned()));
+            break;
+        }
+        pos += line.len();
+    }
+    Some(match heading {
+        Some((at, h)) if h.trim_start_matches("## ").starts_with(date) => {
+            let end = at + out[at..].find('\n').map_or(out.len() - at, |i| i + 1);
+            let mut s = out[..end].to_owned();
+            if !s.ends_with('\n') {
+                s.push_str(nl);
+            }
+            s.push_str(&item);
+            s.push_str(nl);
+            s.push_str(&out[end..]);
+            s
+        }
+        Some((at, _)) => format!("{}## {date}{nl}{item}{nl}{nl}{}", &out[..at], &out[at..]),
+        None => format!("{}{nl}{nl}## {date}{nl}{item}{nl}", out.trim_end()),
+    })
+}
+
+/// Journal d'un projet : `<slug>.journal.md` à côté de sa fiche.
+pub fn journal_path(fiche: &Path) -> PathBuf {
+    let stem = fiche
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    fiche.with_file_name(format!("{stem}.journal.md"))
+}
+
+/// Tâches d'un projet : `<slug>.taches.md` à côté de sa fiche.
+pub fn tasks_path(fiche: &Path) -> PathBuf {
+    let stem = fiche
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    fiche.with_file_name(format!("{stem}.taches.md"))
 }
 
 impl Vault {
@@ -378,12 +437,13 @@ impl Vault {
         }
     }
 
-    /// Fiches des projets choisis, pour y relier le compte rendu.
-    pub fn project_files(&self, projects: &[String]) -> Vec<PathBuf> {
+    /// Journaux des projets choisis (créés au besoin), avec le slug du
+    /// projet : le compte rendu y est noté.
+    pub fn project_journals(&self, projects: &[String]) -> Vec<(PathBuf, String)> {
         projects
             .iter()
             .filter_map(|p| self.project(p))
-            .map(|p| p.path.clone())
+            .map(|p| (journal_path(&p.path), p.slug.clone()))
             .collect()
     }
 
@@ -504,6 +564,13 @@ impl Vault {
                     MAX_FILE,
                 ));
             }
+            // Tâches ouvertes du projet (le journal n'est pas lu).
+            let tasks = tasks_path(&project.path);
+            if tasks.is_file() && !seen.contains(&tasks) {
+                seen.push(tasks.clone());
+                let info = self.rel(&tasks);
+                items.push(Item::file(tasks, "Tâches du projet".into(), info, MAX_DOC));
+            }
             for (i, url) in project.tableaux.iter().enumerate() {
                 items.push(Item {
                     id: format!("tableau:{}:{i}", project.slug),
@@ -523,7 +590,8 @@ impl Vault {
                 let rel = self.rel(path);
                 // Fiches de clients et de projets : choisies à part.
                 if rel.ends_with("/client.md")
-                    || rel.ends_with("/journal.md")
+                    || rel.ends_with("journal.md")
+                    || rel.ends_with(".taches.md")
                     || self.projects.iter().any(|p| &p.path == path)
                     || seen.contains(path)
                 {
@@ -782,19 +850,30 @@ mod tests {
     }
 
     #[test]
-    fn links_meeting_in_project() {
-        let added = add_meeting_link("---\nslug: p\n---\nTexte\n", "2026-12-14 r").unwrap();
+    fn notes_meeting_in_project_journal() {
+        let j = "---\ntype: journal\nprojet: p\nderniere_maj: 2026-12-01\n---\n\n# Journal\n\n> Note\n\n## 2026-12-01\n- Fait : x\n";
+        let a = add_journal_entry(Some(j), "r1", "2026-12-15", "p").unwrap();
         assert_eq!(
-            added,
-            "---\nslug: p\n---\nTexte\n\n## Réunions\n\n- [[2026-12-14 r]]\n"
+            a,
+            "---\ntype: journal\nprojet: p\nderniere_maj: 2026-12-15\n---\n\n# Journal\n\n> Note\n\n## 2026-12-15\n- Réunion : compte rendu [[r1]]\n\n## 2026-12-01\n- Fait : x\n"
         );
-        let again = add_meeting_link(&added, "2026-12-15 r").unwrap();
-        assert!(again.ends_with("## Réunions\n\n- [[2026-12-15 r]]\n- [[2026-12-14 r]]\n"));
-        assert_eq!(add_meeting_link(&again, "2026-12-15 r"), None);
-        let middle = add_meeting_link("A\n## Réunions\n- [[x]]\n## Notes\nB\n", "y").unwrap();
-        assert_eq!(middle, "A\n## Réunions\n- [[y]]\n- [[x]]\n## Notes\nB\n");
-        let crlf = add_meeting_link("A\r\n", "y").unwrap();
-        assert_eq!(crlf, "A\r\n\r\n## Réunions\r\n\r\n- [[y]]\r\n");
+        let b = add_journal_entry(Some(&a), "r2", "2026-12-15", "p").unwrap();
+        assert!(b.contains(
+            "## 2026-12-15\n- Réunion : compte rendu [[r2]]\n- Réunion : compte rendu [[r1]]\n"
+        ));
+        assert_eq!(add_journal_entry(Some(&b), "r2", "2026-12-15", "p"), None);
+        let new = add_journal_entry(None, "r", "2026-12-15", "p").unwrap();
+        assert!(new.starts_with("---\ntype: journal\nprojet: p\nderniere_maj: 2026-12-15\n---"));
+        assert!(new.ends_with("## 2026-12-15\n- Réunion : compte rendu [[r]]\n"));
+        let flat = add_journal_entry(Some("Texte\n"), "r", "2026-12-15", "p").unwrap();
+        assert_eq!(
+            flat,
+            "Texte\n\n## 2026-12-15\n- Réunion : compte rendu [[r]]\n"
+        );
+        assert_eq!(
+            journal_path(Path::new("projets/clients/p.md")),
+            Path::new("projets/clients/p.journal.md")
+        );
     }
 
     #[test]
