@@ -31,10 +31,11 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW,
-    GetCursorPos, GetWindowThreadProcessId, LoadIconW, PostMessageW, RegisterClassW,
-    SetForegroundWindow, ShowWindow, SystemParametersInfoW, HTCAPTION, SPI_GETWORKAREA, SW_HIDE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_APP, WM_CLOSE,
-    WM_NCLBUTTONDOWN, WNDCLASSW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    GetCursorPos, GetWindowRect, GetWindowThreadProcessId, LoadIconW, PostMessageW, RegisterClassW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, HTCAPTION,
+    HWND_NOTOPMOST, HWND_TOPMOST, SPI_GETWORKAREA, SWP_NOACTIVATE, SW_HIDE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_APP, WM_CLOSE, WM_NCLBUTTONDOWN,
+    WNDCLASSW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
 };
 
 use super::WindowHandle;
@@ -91,6 +92,30 @@ pub fn take_ui_request() -> Option<UiRequest> {
 }
 
 const HOST_CLASS: PCWSTR = w!("DictiaHost");
+const MEETING_CLASS: PCWSTR = w!("DictiaReunion");
+static MEETING_CLOSE: AtomicBool = AtomicBool::new(false);
+
+/// Vrai (une fois) si la fenêtre Réunion a été fermée par l'utilisateur.
+pub fn take_meeting_close() -> bool {
+    MEETING_CLOSE.swap(false, Ordering::SeqCst)
+}
+
+unsafe extern "system" fn meeting_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_CLOSE {
+        MEETING_CLOSE.store(true, Ordering::SeqCst);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// Date et heure locales, pour nommer un compte rendu : `2026-12-11 09h30`.
+pub fn local_stamp() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!(
+        "{:04}-{:02}-{:02} {:02}h{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute
+    )
+}
 const MAIN_CLASS: PCWSTR = w!("DictiaMain");
 /// Envoyé par une seconde instance pour afficher la fenêtre.
 const WM_DICTIA_SHOW: u32 = WM_APP + 3;
@@ -244,6 +269,52 @@ impl AppWindow {
         Ok(Self { hwnd })
     }
 
+    /// Fenêtre Réunion : cadre Windows normal, redimensionnable, centrée.
+    /// `width`×`height` en pixels physiques.
+    pub fn new_meeting(width: i32, height: i32) -> Result<Self> {
+        let hinstance = register_class(MEETING_CLASS, Some(meeting_proc))?;
+        let mut work = RECT::default();
+        unsafe {
+            let _ = SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&mut work as *mut RECT).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+        }
+        let width = width.min(work.right - work.left);
+        let height = height.min(work.bottom - work.top);
+        let x = work.left + (work.right - work.left - width) / 2;
+        let y = work.top + (work.bottom - work.top - height) / 2;
+        let title = HSTRING::from("Dictia — Réunion");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                MEETING_CLASS,
+                PCWSTR(title.as_ptr()),
+                WS_OVERLAPPEDWINDOW,
+                x,
+                y,
+                width,
+                height,
+                None,
+                None,
+                Some(hinstance),
+                None,
+            )?
+        };
+        unsafe {
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark as *const i32).cast(),
+                4,
+            );
+        }
+        Ok(Self { hwnd })
+    }
+
     pub fn raw(&self) -> isize {
         self.hwnd.0 as isize
     }
@@ -262,6 +333,34 @@ impl AppWindow {
 
     pub fn minimize(&self) {
         let _ = unsafe { ShowWindow(self.hwnd, SW_MINIMIZE) };
+    }
+
+    /// Position et taille actuelles (pixels physiques) : x, y, largeur, hauteur.
+    pub fn rect(&self) -> (i32, i32, i32, i32) {
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    }
+
+    /// Zone utile de l'écran où se trouve la fenêtre (sans la barre des
+    /// tâches) : gauche, haut, droite, bas.
+    pub fn work_area(&self) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = self.rect();
+        super::work_area_at(x + w / 2, y + h / 2).unwrap_or((x, y, x + w, y + h))
+    }
+
+    /// Place la fenêtre ; `topmost` : reste au-dessus des autres.
+    pub fn place(&self, x: i32, y: i32, width: i32, height: i32, topmost: bool) {
+        let after = if topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        if let Err(e) =
+            unsafe { SetWindowPos(self.hwnd, Some(after), x, y, width, height, SWP_NOACTIVATE) }
+        {
+            log::warn!("placement de la fenêtre impossible : {e}");
+        }
     }
 
     /// Déplace la fenêtre avec la souris, comme une barre de titre.

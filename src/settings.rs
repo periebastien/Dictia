@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{value, Array, ArrayOfTables, DocumentMut, Item, Table};
 
 use crate::config::{
-    Config, HotkeyConfig, Provider, ENGINE_REALTIME, ENGINE_STANDARD, LANGUAGE_AUTO,
+    Config, CustomPrompt, HotkeyConfig, Provider, ENGINE_REALTIME, ENGINE_STANDARD, LANGUAGE_AUTO,
 };
 use crate::hotkey;
 use crate::transcription::realtime;
+use crate::transform;
 use crate::vocab::VocabFile;
 
 /// Modèles suggérés pour chaque fournisseur (tout autre nom reste accepté :
@@ -24,7 +25,7 @@ pub fn suggested_models(provider: Provider) -> &'static [&'static str] {
             "gpt-transcribe",
             "whisper-1",
         ],
-        Provider::Mistral => &["voxtral-mini-latest", "voxtral-mini-transcribe-3"],
+        Provider::Mistral => &["voxtral-mini-transcribe-3", "voxtral-mini-latest"],
         Provider::Local => &["mistralai/Voxtral-Mini-4B-Realtime-2602"],
     }
 }
@@ -59,7 +60,17 @@ pub const LANGUAGES: [(&str, &str); 9] = [
     ("ar", "Arabe"),
 ];
 /// Couleurs d'accent proposées.
-pub const ACCENTS: [&str; 4] = ["#7C83FF", "#38BDF8", "#34D399", "#F59E0B"];
+pub const ACCENTS: [&str; 4] = ["#F59E0B", "#7C83FF", "#38BDF8", "#34D399"];
+
+/// Réglages de `[reunion]` modifiables par [`Change::Reunion`].
+pub const REUNION_FIELDS: &[&str] = &[
+    "coffre",
+    "coffre_dossier",
+    "github_token",
+    "google_client_id",
+    "google_client_secret",
+    "google_refresh_token",
+];
 
 /// Modification demandée par l'interface.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -71,6 +82,16 @@ pub enum Change {
     },
     ProviderKey {
         provider: String,
+        value: String,
+    },
+    /// Clé API Claude du mode Réunion.
+    ClaudeKey {
+        value: String,
+    },
+    /// Réglage texte de `[reunion]` (coffre, clé GitHub, Google), parmi
+    /// [`REUNION_FIELDS`].
+    Reunion {
+        field: String,
         value: String,
     },
     ProviderModel {
@@ -125,6 +146,41 @@ pub enum Change {
     Accent {
         value: String,
     },
+    /// Raccourci « dicter en brut » (vide : désactivé).
+    TransformShortcut {
+        value: String,
+    },
+    /// Raccourci d'un emplacement « mode direct » (vide : désactivé).
+    DirectShortcut {
+        slot: usize,
+        value: String,
+    },
+    /// Mode d'un emplacement « mode direct » (`reecrire:message`… ; vide :
+    /// désactivé).
+    DirectMode {
+        slot: usize,
+        value: String,
+    },
+    /// IA de transformation : `openai` ou `mistral`.
+    TransformProvider {
+        value: String,
+    },
+    /// Modèle de l'IA de transformation choisie.
+    TransformModel {
+        value: String,
+    },
+    /// Mode actif (`brut`, `traduire:en`, `reecrire:court`, `perso:<nom>`).
+    TransformMode {
+        value: String,
+    },
+    /// Langues proposées pour la traduction.
+    TransformLanguages {
+        value: Vec<String>,
+    },
+    /// Consignes personnalisées.
+    TransformPrompts {
+        value: Vec<CustomPrompt>,
+    },
 }
 
 /// Vocabulaire tel que l'interface l'édite.
@@ -177,6 +233,15 @@ pub fn apply_config_change(text: &str, current: &Config, change: &Change) -> Res
         Change::ProviderKey { provider, value: v } => {
             let section = provider_section(parse_provider(provider)?);
             table(&mut doc, section)["api_key"] = value(v.trim());
+        }
+        Change::ClaudeKey { value: v } => {
+            table(&mut doc, "reunion")["anthropic_api_key"] = value(v.trim());
+        }
+        Change::Reunion { field, value: v } => {
+            if !REUNION_FIELDS.contains(&field.as_str()) {
+                bail!("réglage inconnu : {field:?}");
+            }
+            table(&mut doc, "reunion")[field.as_str()] = value(v.trim());
         }
         Change::ProviderModel { provider, value: v } => {
             let v = v.trim();
@@ -232,7 +297,11 @@ pub fn apply_config_change(text: &str, current: &Config, change: &Change) -> Res
                 hk.push_to_talk = v.trim().to_owned();
                 "push_to_talk"
             };
-            hotkey::bindings(&hk)?;
+            hotkey::bindings(
+                &hk,
+                &current.transform.shortcut,
+                &current.transform.direct_bindings(),
+            )?;
             table(&mut doc, "hotkey")[key] = value(v.trim());
         }
         Change::Indicator { value: v } => table(&mut doc, "indicator")["enabled"] = value(*v),
@@ -259,6 +328,112 @@ pub fn apply_config_change(text: &str, current: &Config, change: &Change) -> Res
                 bail!("couleur inconnue : {v}");
             }
             table(&mut doc, "ui")["accent"] = value(v.as_str());
+        }
+        Change::TransformShortcut { value: v } => {
+            hotkey::bindings(&current.hotkey, v, &current.transform.direct_bindings())?;
+            table(&mut doc, "transform")["shortcut"] = value(v.trim());
+        }
+        Change::DirectShortcut { slot, value: v } | Change::DirectMode { slot, value: v } => {
+            if *slot >= crate::config::DIRECT_SLOTS {
+                bail!("emplacement inconnu : {slot}");
+            }
+            let mut slots = current.transform.direct();
+            let shortcut = matches!(change, Change::DirectShortcut { .. });
+            if shortcut {
+                slots[*slot].0 = v.trim().to_owned();
+            } else {
+                let m = v.trim();
+                if !m.is_empty() {
+                    transform::parse_mode_id(m)?;
+                }
+                slots[*slot].1 = m.to_owned();
+            }
+            let mut t = current.transform.clone();
+            t.direct_shortcuts = slots.iter().map(|s| s.0.clone()).collect();
+            t.direct_modes = slots.iter().map(|s| s.1.clone()).collect();
+            hotkey::bindings(&current.hotkey, &t.shortcut, &t.direct_bindings())?;
+            let list = |v: &Vec<String>| {
+                let mut a = Array::new();
+                for x in v {
+                    a.push(x.as_str());
+                }
+                value(a)
+            };
+            let section = table(&mut doc, "transform");
+            section["direct_shortcuts"] = list(&t.direct_shortcuts);
+            section["direct_modes"] = list(&t.direct_modes);
+        }
+        Change::TransformProvider { value: v } => {
+            let p = parse_provider(v)?;
+            if p == Provider::Local {
+                bail!("le serveur local ne sert qu'à la transcription");
+            }
+            table(&mut doc, "transform")["provider"] = value(p.id());
+        }
+        Change::TransformModel { value: v } => {
+            let v = v.trim();
+            if v.is_empty() || v.contains(char::is_whitespace) {
+                bail!("nom de modèle invalide : {v:?}");
+            }
+            let key = match current.transform.provider() {
+                Provider::Mistral => "mistral_model",
+                _ => "openai_model",
+            };
+            table(&mut doc, "transform")[key] = value(v);
+        }
+        Change::TransformMode { value: v } => {
+            let (mode, lang, style, custom) = transform::parse_mode_id(v)?;
+            if let Some(name) = &custom {
+                if !current.transform.prompts.iter().any(|p| &p.name == name) {
+                    bail!("consigne inconnue : {name}");
+                }
+            }
+            let t = table(&mut doc, "transform");
+            t["mode"] = value(mode);
+            if let Some(lang) = lang {
+                t["target_language"] = value(lang);
+            }
+            if let Some(style) = style {
+                t["style"] = value(style);
+            }
+            if let Some(name) = custom {
+                t["custom"] = value(name);
+            }
+        }
+        Change::TransformLanguages { value: v } => {
+            let mut langs = Array::new();
+            for code in v.iter().map(|c| c.trim().to_ascii_lowercase()) {
+                if !(2..=3).contains(&code.len()) || !code.chars().all(|c| c.is_ascii_lowercase()) {
+                    bail!("langue invalide : {code:?}");
+                }
+                if !langs.iter().any(|l| l.as_str() == Some(code.as_str())) {
+                    langs.push(code);
+                }
+            }
+            table(&mut doc, "transform")["languages"] = value(langs);
+        }
+        Change::TransformPrompts { value: v } => {
+            let mut prompts = ArrayOfTables::new();
+            let mut names: Vec<&str> = Vec::new();
+            for p in v {
+                let (name, text) = (p.name.trim(), p.text.trim());
+                if name.is_empty() || text.is_empty() {
+                    bail!("une consigne a besoin d'un nom et d'un texte");
+                }
+                if names.contains(&name) {
+                    bail!("deux consignes portent le nom « {name} »");
+                }
+                names.push(name);
+                let mut t = Table::new();
+                t["name"] = value(name);
+                t["text"] = value(text);
+                prompts.push(t);
+            }
+            let t = table(&mut doc, "transform");
+            t.remove("prompts");
+            if !prompts.is_empty() {
+                t["prompts"] = Item::ArrayOfTables(prompts);
+            }
         }
     }
     Ok(doc.to_string())
@@ -348,6 +523,132 @@ mod tests {
             "commentaires perdus"
         );
         Config::parse(&text)
+    }
+
+    #[test]
+    fn direct_shortcut_changes() {
+        let t = apply(Change::DirectMode {
+            slot: 2,
+            value: "reecrire:amical".into(),
+        })
+        .unwrap()
+        .transform;
+        assert_eq!(
+            t.direct()[2],
+            ("Ctrl+Alt+F3".into(), "reecrire:amical".into())
+        );
+        assert_eq!(t.direct()[0].1, "reecrire:message");
+        let t = apply(Change::DirectShortcut {
+            slot: 0,
+            value: "Ctrl+Maj+F9".into(),
+        })
+        .unwrap()
+        .transform;
+        assert_eq!(t.direct()[0].0, "Ctrl+Maj+F9");
+        // Déjà pris par la bascule, mode inconnu, emplacement inexistant.
+        assert!(apply(Change::DirectShortcut {
+            slot: 1,
+            value: "Ctrl+Alt+Espace".into()
+        })
+        .is_err());
+        assert!(apply(Change::DirectMode {
+            slot: 0,
+            value: "voler".into()
+        })
+        .is_err());
+        assert!(apply(Change::DirectMode {
+            slot: 3,
+            value: String::new()
+        })
+        .is_err());
+        let parsed: Change =
+            serde_json::from_str(r#"{"kind":"direct_mode","slot":1,"value":""}"#).unwrap();
+        assert_eq!(
+            parsed,
+            Change::DirectMode {
+                slot: 1,
+                value: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn transform_changes() {
+        let c = |change| apply(change).unwrap().transform;
+        assert_eq!(
+            c(Change::TransformShortcut {
+                value: " Ctrl+Alt+Y ".into()
+            })
+            .shortcut,
+            "Ctrl+Alt+Y"
+        );
+        assert!(apply(Change::TransformShortcut {
+            value: "Ctrl+Alt+Espace".into()
+        })
+        .is_err());
+        assert_eq!(
+            c(Change::TransformShortcut {
+                value: String::new()
+            })
+            .shortcut,
+            ""
+        );
+        assert_eq!(
+            c(Change::TransformProvider {
+                value: "mistral".into()
+            })
+            .provider,
+            "mistral"
+        );
+        assert!(apply(Change::TransformProvider {
+            value: "local".into()
+        })
+        .is_err());
+        assert_eq!(
+            c(Change::TransformModel {
+                value: "gpt-4.1".into()
+            })
+            .openai_model,
+            "gpt-4.1"
+        );
+        let t = c(Change::TransformMode {
+            value: "traduire:es".into(),
+        });
+        assert_eq!(
+            (t.mode.as_str(), t.target_language.as_str()),
+            ("traduire", "es")
+        );
+        let t = c(Change::TransformMode {
+            value: "reecrire:court".into(),
+        });
+        assert_eq!((t.mode.as_str(), t.style.as_str()), ("reecrire", "court"));
+        assert!(apply(Change::TransformMode {
+            value: "perso:Inconnue".into()
+        })
+        .is_err());
+        assert_eq!(
+            c(Change::TransformLanguages {
+                value: vec!["EN".into(), "ja".into(), "en".into()]
+            })
+            .languages,
+            ["en", "ja"]
+        );
+        let prompt = CustomPrompt {
+            name: "Mail".into(),
+            text: "Poli.".into(),
+        };
+        let t = c(Change::TransformPrompts {
+            value: vec![prompt.clone()],
+        });
+        assert_eq!(t.prompts, std::slice::from_ref(&prompt));
+        assert!(apply(Change::TransformPrompts {
+            value: vec![prompt.clone(), prompt]
+        })
+        .is_err());
+        // Plus de consigne : la section n'en garde aucune.
+        assert!(c(Change::TransformPrompts { value: vec![] })
+            .prompts
+            .is_empty());
     }
 
     #[test]

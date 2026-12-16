@@ -14,6 +14,8 @@ jobs:
   windows:
     name: Windows (build release + tests)
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -41,3 +43,61 @@ jobs:
           name: dictia-${{ github.sha }}
           path: target/release/dictia.exe
           if-no-files-found: error
+
+      # Lien fixe pour télécharger la dernière version :
+      # https://github.com/<dépôt>/releases/download/pc-latest/dictia.exe
+      - name: Publier le dernier dictia.exe
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete pc-latest --yes --cleanup-tag || true
+          gh release create pc-latest target/release/dictia.exe --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Dictia PC (dernière version)" \
+            --notes "dictia.exe produit automatiquement depuis la branche ${GITHUB_REF_NAME} (${GITHUB_SHA::7})."
+
+  android:
+    name: Android (APK + tests)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Tests et APK
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Renommer l'APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk dictia.apk
+
+      - name: Upload dictia.apk
+        uses: actions/upload-artifact@v7
+        with:
+          name: dictia-android-${{ github.sha }}
+          path: android/dictia.apk
+          if-no-files-found: error
+
+      # Lien fixe pour télécharger depuis le téléphone :
+      # https://github.com/<dépôt>/releases/download/android-latest/dictia.apk
+      - name: Publier la dernière APK
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest dictia.apk --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Dictia Android (dernière version)" \
+            --notes "APK produite automatiquement depuis la branche ${GITHUB_REF_NAME} (${GITHUB_SHA::7})."

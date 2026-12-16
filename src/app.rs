@@ -5,8 +5,10 @@
 //! - Runtime tokio : [`Controller`] qui enchaîne capture → transcription →
 //!   frappe.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -22,16 +24,21 @@ use crate::audio;
 use crate::config::{self, Config, CONFIG_FILE};
 use crate::controller::{Controller, Event, Shared, SharedRef, Status};
 use crate::history::{self, Entry, Problem, HISTORY_FILE, MAX_ENTRIES};
-use crate::hotkey::{self, Registration};
+use crate::hotkey::{self, Action, Registration};
 use crate::inject;
-use crate::metrics::METRICS_FILE;
+use crate::meeting::host::{MeetingHost, Request as MeetingRequest};
+use crate::metrics::{self, METRICS_FILE};
 use crate::overlay::{self, Animation};
 use crate::platform::{self, HostWindow, OverlayWindow, UiRequest};
 use crate::settings::{self, Change, VocabEdit};
 use crate::stats::{self, ModelStats};
 use crate::transcription::standard::StandardBackend;
 use crate::transcription::Backend;
-use crate::tray::{Tray, TrayState, MENU_OPEN_CONFIG, MENU_OPEN_UI, MENU_QUIT};
+use crate::transform;
+use crate::transform::Transformer;
+use crate::tray::{
+    Tray, TrayState, MENU_MEETING, MENU_MODE_PREFIX, MENU_OPEN_CONFIG, MENU_OPEN_UI, MENU_QUIT,
+};
 use crate::ui::window::UiWindow;
 use crate::ui::{self, Command, Message, SettingsView, Tab};
 use crate::vocab::{self, Vocab, VOCAB_FILE};
@@ -77,6 +84,7 @@ pub fn run() -> Result<()> {
         vocab: Arc::new(vocab),
         api_key,
         backend,
+        transformer: make_transformer(&config),
     }));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -89,11 +97,25 @@ pub fn run() -> Result<()> {
     let (commands_tx, commands_rx) = std_mpsc::channel();
 
     let tray = Tray::new(&hotkey::describe(&config.hotkey))?;
+    let meeting_requested = Arc::new(AtomicBool::new(false));
     {
+        let meeting_flag = Arc::clone(&meeting_requested);
         let dir = dir.clone();
         let main_thread = status.main_thread;
+        let menu_commands = commands_tx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if event.id == MENU_QUIT {
+            if let Some(mode) = event.id.0.strip_prefix(MENU_MODE_PREFIX) {
+                // Appliqué par la boucle principale, comme depuis la fenêtre.
+                let _ = menu_commands.send(Command::Change {
+                    change: Change::TransformMode {
+                        value: mode.to_owned(),
+                    },
+                });
+                platform::post_wake(main_thread);
+            } else if event.id == MENU_MEETING {
+                meeting_flag.store(true, Ordering::SeqCst);
+                platform::post_wake(main_thread);
+            } else if event.id == MENU_QUIT {
                 platform::post_quit(main_thread);
             } else if event.id == MENU_OPEN_UI {
                 platform::request_ui(UiRequest::Show);
@@ -115,11 +137,28 @@ pub fn run() -> Result<()> {
         }));
     }
 
+    let page_actions = actions_tx.clone();
     let mut hotkeys = Registration::new(&[], move |action| {
         let _ = actions_tx.send(action);
     })?;
     let mut startup_tab = needs_key.then_some(Tab::Reglages);
-    match hotkey::bindings(&config.hotkey).and_then(|b| hotkeys.replace(&b)) {
+    let all = hotkey::bindings(
+        &config.hotkey,
+        &config.transform.shortcut,
+        &config.transform.direct_bindings(),
+    )
+    .and_then(|b| hotkeys.replace(&b));
+    // Un raccourci « mode direct » déjà pris par un autre programme ne doit
+    // pas empêcher la dictée : on réessaie sans eux.
+    let registered = all.or_else(|e| {
+        let without = hotkey::bindings(&config.hotkey, &config.transform.shortcut, &[])
+            .and_then(|b| hotkeys.replace(&b));
+        if without.is_ok() {
+            log::warn!("raccourcis « mode direct » non activés : {e:#}");
+        }
+        without
+    });
+    match registered {
         Ok(()) => log::info!("prêt : {} pour dicter", hotkey::describe(&config.hotkey)),
         Err(e) => {
             log::error!("{e:#}");
@@ -130,6 +169,7 @@ pub fn run() -> Result<()> {
         }
     }
 
+    let app_events = events_tx.clone();
     let controller = Controller {
         shared: Arc::clone(&shared),
         status: Arc::clone(&status),
@@ -143,6 +183,8 @@ pub fn run() -> Result<()> {
     let mic_control = controller.clone();
     runtime.spawn(controller.run(actions_rx));
 
+    let dir_for_meeting = dir.clone();
+    let status_thread = status.main_thread;
     let mut app = MainLoop {
         indicator: Indicator::new(config.indicator.enabled),
         history: history::load(&dir.join(HISTORY_FILE)),
@@ -160,7 +202,16 @@ pub fn run() -> Result<()> {
         mic_control,
         microphones: Vec::new(),
         problem: None,
+        actions: page_actions,
+        runtime: runtime.handle().clone(),
+        events_tx: app_events,
+        transform_models: HashMap::new(),
+        compact: false,
+        meeting: MeetingHost::new(dir_for_meeting, status_thread, runtime.handle().clone()),
+        meeting_requested,
     };
+    app.sync_tray_modes();
+    platform::watch_foreground();
     if let Some(tab) = startup_tab {
         app.open_ui(Some(tab));
     }
@@ -190,6 +241,17 @@ fn make_backend(config: &Config) -> Result<BackendAndKey> {
     Ok((Some(backend), endpoint.api_key))
 }
 
+/// IA de transformation, si sa clé est connue.
+fn make_transformer(config: &Config) -> Option<Arc<Transformer>> {
+    match Transformer::from_config(config, config::process_env) {
+        Ok(t) => t.map(Arc::new),
+        Err(e) => {
+            log::warn!("IA de transformation indisponible : {e:#}");
+            None
+        }
+    }
+}
+
 /// État du thread principal.
 struct MainLoop {
     dir: PathBuf,
@@ -203,7 +265,7 @@ struct MainLoop {
     commands_rx: std_mpsc::Receiver<Command>,
     events_rx: std_mpsc::Receiver<Event>,
     history: Vec<Entry>,
-    shown_status: Option<TrayState>,
+    shown_status: Option<(TrayState, bool)>,
     /// Onglet à afficher quand la page sera prête.
     pending_tab: Option<Tab>,
     /// Ouvre ou ferme le micro gardé ouvert quand les réglages changent.
@@ -212,6 +274,18 @@ struct MainLoop {
     microphones: Vec<String>,
     /// Dernier problème, montré en haut de l'historique.
     problem: Option<Problem>,
+    /// Ordres de dictée venus de la barre réduite.
+    actions: mpsc::UnboundedSender<Action>,
+    runtime: tokio::runtime::Handle,
+    events_tx: std_mpsc::Sender<Event>,
+    /// Modèles de l'IA de transformation lus chez chaque fournisseur.
+    transform_models: HashMap<&'static str, Vec<String>>,
+    /// Fenêtre réduite en barre.
+    compact: bool,
+    /// Mode Réunion (fenêtre, captures, réunion en cours).
+    meeting: MeetingHost,
+    /// « Mode Réunion… » choisi dans le menu de l'icône.
+    meeting_requested: Arc<AtomicBool>,
 }
 
 impl MainLoop {
@@ -227,16 +301,20 @@ impl MainLoop {
                 problem: Some(problem),
             });
         }
-        if self.shown_status != Some(state) {
-            self.shown_status = Some(state);
+        let shown = (state, self.status.is_transforming());
+        if self.shown_status != Some(shown) {
+            self.shown_status = Some(shown);
             self.send(&Message::Status {
-                status: ui::status_name(state),
+                status: ui::status_name(shown.0, shown.1),
             });
         }
 
         match platform::take_ui_request() {
             Some(UiRequest::Show) => self.open_ui(None),
-            Some(UiRequest::Close) => self.ui = None,
+            Some(UiRequest::Close) => {
+                self.ui = None;
+                self.compact = false;
+            }
             None => {}
         }
 
@@ -256,11 +334,46 @@ impl MainLoop {
                     self.open_ui(Some(Tab::Reglages));
                     self.send(&Message::error("Ajoutez votre clé API pour dicter"));
                 }
+                Event::TransformModels { provider, models } => match models {
+                    Ok(models) => {
+                        self.transform_models.insert(provider, models);
+                        self.send(&Message::Settings {
+                            settings: self.settings_view(),
+                        });
+                    }
+                    Err(e) => self.send(&Message::error(format!(
+                        "Liste des modèles indisponible : {e}"
+                    ))),
+                },
             }
         }
 
         while let Ok(command) = self.commands_rx.try_recv() {
             self.handle(command);
+        }
+
+        if self.meeting_requested.swap(false, Ordering::SeqCst) {
+            self.meeting.open();
+        }
+        for request in self.meeting.tick(&self.shared) {
+            match request {
+                MeetingRequest::SaveClaudeKey(key) => {
+                    let result = self
+                        .apply_change(&Change::ClaudeKey { value: key })
+                        .map_err(|e| format!("{e:#}"));
+                    self.meeting.key_saved(&self.shared, result);
+                }
+                MeetingRequest::SaveReunion { field, value } => {
+                    let result = self
+                        .apply_change(&Change::Reunion {
+                            field: field.clone(),
+                            value,
+                        })
+                        .map_err(|e| format!("{e:#}"));
+                    self.meeting.reunion_saved(&self.shared, &field, result);
+                }
+                MeetingRequest::OpenFolder(folder) => open_folder(&folder),
+            }
         }
     }
 
@@ -294,12 +407,16 @@ impl MainLoop {
 
     fn settings_view(&self) -> SettingsView {
         let shared = self.shared.read().expect("réglages");
-        SettingsView::new(
+        let mut view = SettingsView::new(
             &shared.config,
             config::process_env,
             platform::run_at_startup(),
             &self.microphones,
-        )
+        );
+        if let Some(models) = self.transform_models.get(view.transform.provider) {
+            view.transform.set_models(models);
+        }
+        view
     }
 
     /// Statistiques de latence à partir de `latences.csv`.
@@ -318,7 +435,7 @@ impl MainLoop {
             Command::Ready => {
                 self.microphones = audio::capture::input_devices();
                 let message = Message::Snapshot {
-                    status: ui::status_name(self.status.get()),
+                    status: ui::status_name(self.status.get(), self.status.is_transforming()),
                     settings: self.settings_view(),
                     vocab: self.vocab_view(),
                     history: self.history.clone(),
@@ -338,7 +455,10 @@ impl MainLoop {
                     ui.minimize();
                 }
             }
-            Command::Close => self.ui = None,
+            Command::Close => {
+                self.ui = None;
+                self.compact = false;
+            }
             Command::Change { change } => match self.apply_change(&change) {
                 Ok(()) => {
                     self.send(&Message::Settings {
@@ -403,7 +523,71 @@ impl MainLoop {
             Command::Capture { active } => self.hotkeys.suspend(active),
             Command::OpenFolder => open_folder(&self.dir),
             Command::DismissProblem => self.problem = None,
+            Command::OpenMeeting => self.meeting.open(),
+            Command::Compact { on } => {
+                if let Some(ui) = &self.ui {
+                    ui.set_compact(on, None);
+                    self.compact = on;
+                    self.send(&Message::Compact { on });
+                }
+            }
+            // Ignoré hors de la barre : la fenêtre normale garde sa taille.
+            Command::CompactMenu { open, height } if self.compact => {
+                if let Some(ui) = &self.ui {
+                    ui.set_compact(true, open.then_some(height));
+                }
+            }
+            Command::CompactMenu { .. } => {}
+            Command::Dictate => {
+                let _ = self.actions.send(Action::Toggle);
+            }
+            Command::CancelDictation => {
+                let _ = self.actions.send(Action::Cancel);
+            }
+            Command::FetchModels => {
+                let transformer = self.shared.read().expect("réglages").transformer.clone();
+                let Some(transformer) = transformer else {
+                    self.send(&Message::error(
+                        "Ajoutez d'abord la clé API de ce fournisseur",
+                    ));
+                    return;
+                };
+                let events = self.events_tx.clone();
+                let status = Arc::clone(&self.status);
+                self.runtime.spawn(async move {
+                    let models = transformer
+                        .list_models()
+                        .await
+                        .map_err(|e| format!("{e:#}"));
+                    let _ = events.send(Event::TransformModels {
+                        provider: transformer.provider.id(),
+                        models,
+                    });
+                    status.notify();
+                });
+            }
+            Command::ResetStats => {
+                match metrics::archive_csv(&self.dir.join(METRICS_FILE)) {
+                    Ok(()) => self.send(&Message::toast("Statistiques réinitialisées")),
+                    Err(e) => self.send(&Message::error(format!(
+                        "Réinitialisation impossible : {e}"
+                    ))),
+                }
+                self.send(&Message::Stats {
+                    stats: self.stats(),
+                });
+            }
         }
+    }
+
+    /// Sous-menu « Mode » et infobulle de l'icône d'après le mode actif.
+    fn sync_tray_modes(&mut self) {
+        let shared = self.shared.read().expect("réglages");
+        let t = &shared.config.transform;
+        let label = transform::Mode::active(t).label();
+        let entries = transform::menu_entries(t);
+        drop(shared);
+        self.tray.set_modes(&entries, &label);
     }
 
     /// Écrit le réglage dans `config.toml` puis l'applique immédiatement.
@@ -415,8 +599,20 @@ impl MainLoop {
         let config = Config::parse(&new_text)?;
         fs::write(&path, &new_text).with_context(|| format!("écriture de {}", path.display()))?;
 
-        if matches!(change, Change::Shortcut { .. } | Change::PushToTalk { .. }) {
-            if let Err(e) = hotkey::bindings(&config.hotkey).and_then(|b| self.hotkeys.replace(&b))
+        if matches!(
+            change,
+            Change::Shortcut { .. }
+                | Change::PushToTalk { .. }
+                | Change::TransformShortcut { .. }
+                | Change::DirectShortcut { .. }
+                | Change::DirectMode { .. }
+        ) {
+            if let Err(e) = hotkey::bindings(
+                &config.hotkey,
+                &config.transform.shortcut,
+                &config.transform.direct_bindings(),
+            )
+            .and_then(|b| self.hotkeys.replace(&b))
             {
                 let _ = fs::write(&path, &old_text);
                 return Err(e);
@@ -443,10 +639,27 @@ impl MainLoop {
             shared.backend = backend;
             shared.api_key = api_key;
         }
+        if matches!(
+            change,
+            Change::ProviderKey { .. }
+                | Change::ProviderUrl { .. }
+                | Change::TransformProvider { .. }
+                | Change::TransformModel { .. }
+        ) {
+            shared.transformer = make_transformer(&config);
+        }
         shared.config = config;
         drop(shared);
         if mic_changed {
             self.mic_control.sync_microphone();
+        }
+        if matches!(
+            change,
+            Change::TransformMode { .. }
+                | Change::TransformLanguages { .. }
+                | Change::TransformPrompts { .. }
+        ) {
+            self.sync_tray_modes();
         }
         Ok(())
     }
@@ -469,7 +682,10 @@ impl MainLoop {
 
 /// Animation affichée à côté du curseur (thread principal uniquement).
 struct Indicator {
+    enabled: bool,
     window: Option<OverlayWindow>,
+    /// Dernière tentative de création de la fenêtre.
+    created: Option<Instant>,
     scale: f32,
     shown: Option<Animation>,
     since: Instant,
@@ -479,7 +695,9 @@ struct Indicator {
 impl Indicator {
     fn new(enabled: bool) -> Self {
         let mut indicator = Self {
+            enabled: false,
             window: None,
+            created: None,
             scale: platform::system_scale(),
             shown: None,
             since: Instant::now(),
@@ -490,20 +708,37 @@ impl Indicator {
     }
 
     fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
         if !enabled {
             self.window = None;
             self.shown = None;
             return;
         }
-        if self.window.is_none() {
-            let (w, h) = overlay::size(self.scale);
-            self.window = OverlayWindow::new(w, h)
-                .map_err(|e| log::warn!("indicateur indisponible : {e}"))
-                .ok();
+        self.ensure_window();
+    }
+
+    /// Crée la fenêtre si besoin ; après un échec, nouvel essai au plus une
+    /// fois par seconde.
+    fn ensure_window(&mut self) {
+        if !self.enabled
+            || self.window.is_some()
+            || self
+                .created
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
         }
+        self.created = Some(Instant::now());
+        let (w, h) = overlay::size(self.scale);
+        self.window = OverlayWindow::new(w, h)
+            .map_err(|e| log::warn!("indicateur indisponible : {e}"))
+            .ok();
     }
 
     fn update(&mut self, animation: Option<Animation>, mic_rms: f32) {
+        if animation.is_some() {
+            self.ensure_window();
+        }
         let Some(window) = &mut self.window else {
             return;
         };
@@ -533,13 +768,19 @@ impl Indicator {
             self.level,
             self.scale,
         );
-        let (x, y) = platform::text_cursor_or_pointer();
+        let anchor = platform::text_cursor_or_pointer();
         let offset = |v: i32| (v as f32 * self.scale).round() as i32;
-        window.show(
-            x + offset(overlay::OFFSET.0),
-            y + offset(overlay::OFFSET.1),
-            &image,
-        );
+        let offset = (offset(overlay::OFFSET.0), offset(overlay::OFFSET.1));
+        let (x, y) = match platform::work_area_at(anchor.0, anchor.1) {
+            Some(area) => overlay::place(anchor, window.size(), offset, area),
+            None => (anchor.0 + offset.0, anchor.1 + offset.1),
+        };
+        if !window.show(x, y, &image) {
+            // Fenêtre devenue inutilisable (veille, changement d'écran…) :
+            // recréée à la prochaine image.
+            self.window = None;
+            self.shown = None;
+        }
     }
 }
 

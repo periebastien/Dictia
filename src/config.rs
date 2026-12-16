@@ -58,10 +58,10 @@ timeout_secs = 30
 # Clé API Mistral. Laissez vide pour utiliser MISTRAL_API_KEY.
 api_key = ""
 base_url = "https://api.mistral.ai/v1"
-# Modèle Voxtral du moteur standard (ex. voxtral-mini-latest).
-model = "voxtral-mini-latest"
+# Modèle Voxtral du moteur standard.
+model = "voxtral-mini-transcribe-3"
 # Modèle Voxtral du moteur realtime (choisi avec engine = "realtime").
-realtime_model = "voxtral-mini-transcribe-realtime-2602"
+realtime_model = "voxtral-mini-transcribe-realtime-3"
 
 [local]
 # Serveur de transcription sur votre PC, compatible avec l'API OpenAI
@@ -119,7 +119,57 @@ enabled = true
 
 [ui]
 # Couleur d'accent de la fenêtre Dictia.
-accent = "#7C83FF"
+accent = "#F59E0B"
+
+[transform]
+# Transformation par IA : selon le mode actif, le texte dicté est retravaillé
+# (traduit, réécrit…) avant d'être tapé, quel que soit le raccourci utilisé.
+# Raccourci « dicter en brut » : tape le texte tel que dicté, sans tenir
+# compte du mode (vide : désactivé).
+shortcut = "Ctrl+Alt+T"
+# Raccourcis « mode direct » : chacun dicte avec son propre mode, sans
+# changer le mode actif (vide : désactivé). Modes : "reecrire:message",
+# "traduire:en", "perso:<nom>"…
+direct_shortcuts = ["Ctrl+Alt+F1", "Ctrl+Alt+F2", "Ctrl+Alt+F3"]
+direct_modes = ["reecrire:message", "traduire:en", ""]
+# IA utilisée : "openai" ou "mistral" (avec la clé de ce fournisseur).
+provider = "openai"
+openai_model = "gpt-5.4-mini"
+mistral_model = "mistral-small-latest"
+# Mode actif : "brut", "traduire", "reecrire" ou "perso".
+mode = "brut"
+# Traduction : langue d'arrivée et langues proposées (codes ISO 639-1).
+target_language = "en"
+languages = ["en", "es", "de", "it"]
+# Réécriture : "professionnel", "court", "corriger" ou "amical".
+style = "professionnel"
+# Consigne personnalisée active (son nom) ; les consignes sont listées en
+# [[transform.prompts]], par exemple :
+#   [[transform.prompts]]
+#   name = "E-mail client"
+#   text = "Rédige un e-mail poli et concis, avec vouvoiement."
+custom = ""
+
+[reunion]
+# Mode Réunion : IA de réflexion (Claude, d'Anthropic). Clé API Claude ;
+# laissez vide pour utiliser la variable d'environnement ANTHROPIC_API_KEY.
+# Sans clé Claude, l'IA de transformation ci-dessus est utilisée.
+anthropic_api_key = ""
+model = "claude-opus-5-5"
+# Coffre Obsidian (fiches clients et projets) lu en lecture seule pour
+# préparer l'assistant. Dépôt GitHub « proprietaire/depot » et clé GitHub
+# en lecture seule (ou variable GITHUB_TOKEN) ; ou bien un dossier local.
+coffre = ""
+coffre_dossier = ""
+github_token = ""
+# Dossiers du coffre jamais lus.
+coffre_exclus = ["commercial", "compta"]
+# Tableaux Google Sheets des projets : identifiants d'une application Google
+# de type « Application de bureau ». Le jeton est enregistré par Dictia
+# après la connexion (bouton dans la fenêtre Réunion).
+google_client_id = ""
+google_client_secret = ""
+google_refresh_token = ""
 "##;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -133,6 +183,197 @@ pub struct Config {
     pub inject: InjectConfig,
     pub indicator: IndicatorConfig,
     pub ui: UiConfig,
+    pub reunion: ReunionConfig,
+    pub transform: TransformConfig,
+}
+
+/// Mode Réunion.
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReunionConfig {
+    pub anthropic_api_key: String,
+    pub model: String,
+    pub coffre: String,
+    pub coffre_dossier: String,
+    pub github_token: String,
+    pub coffre_exclus: Vec<String>,
+    pub google_client_id: String,
+    pub google_client_secret: String,
+    pub google_refresh_token: String,
+}
+
+impl Default for ReunionConfig {
+    fn default() -> Self {
+        Self {
+            anthropic_api_key: String::new(),
+            model: "claude-opus-5-5".into(),
+            coffre: String::new(),
+            coffre_dossier: String::new(),
+            github_token: String::new(),
+            coffre_exclus: vec!["commercial".into(), "compta".into()],
+            google_client_id: String::new(),
+            google_client_secret: String::new(),
+            google_refresh_token: String::new(),
+        }
+    }
+}
+
+impl fmt::Debug for ReunionConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReunionConfig")
+            .field("anthropic_api_key", &"<masquée>")
+            .field("model", &self.model)
+            .field("coffre", &self.coffre)
+            .field("coffre_dossier", &self.coffre_dossier)
+            .field("github_token", &"<masquée>")
+            .field("coffre_exclus", &self.coffre_exclus)
+            .field("google_client_id", &self.google_client_id)
+            .field("google_client_secret", &"<masquée>")
+            .field("google_refresh_token", &"<masquée>")
+            .finish()
+    }
+}
+
+impl ReunionConfig {
+    /// Clé Claude : celle du fichier, sinon la variable d'environnement.
+    pub fn claude_key(&self, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+        Some(self.anthropic_api_key.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .or_else(|| env("ANTHROPIC_API_KEY"))
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty())
+    }
+
+    /// Clé GitHub : celle du fichier, sinon la variable d'environnement.
+    pub fn github_token(&self, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+        Some(self.github_token.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .or_else(|| env("GITHUB_TOKEN"))
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty())
+    }
+
+    /// Dossiers exclus, `commercial` et `compta` toujours compris.
+    pub fn excluded(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .coffre_exclus
+            .iter()
+            .map(|e| e.trim().trim_matches('/').to_owned())
+            .filter(|e| !e.is_empty())
+            .collect();
+        for always in ["commercial", "compta"] {
+            if !out.iter().any(|e| e.eq_ignore_ascii_case(always)) {
+                out.push(always.into());
+            }
+        }
+        out
+    }
+
+    /// Application Google configurée.
+    pub fn google_ready(&self) -> bool {
+        !self.google_client_id.trim().is_empty() && !self.google_client_secret.trim().is_empty()
+    }
+
+    pub fn model(&self) -> String {
+        let m = self.model.trim();
+        if m.is_empty() { "claude-opus-5-5" } else { m }.to_owned()
+    }
+}
+
+/// Transformation du texte dicté par une IA (traduction, réécriture…).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TransformConfig {
+    pub shortcut: String,
+    pub direct_shortcuts: Vec<String>,
+    pub direct_modes: Vec<String>,
+    pub provider: String,
+    pub openai_model: String,
+    pub mistral_model: String,
+    pub mode: String,
+    pub target_language: String,
+    pub languages: Vec<String>,
+    pub style: String,
+    pub custom: String,
+    pub prompts: Vec<CustomPrompt>,
+}
+
+impl Default for TransformConfig {
+    fn default() -> Self {
+        Self {
+            shortcut: "Ctrl+Alt+T".into(),
+            direct_shortcuts: DEFAULT_DIRECT_SHORTCUTS.map(String::from).to_vec(),
+            direct_modes: DEFAULT_DIRECT_MODES.map(String::from).to_vec(),
+            provider: "openai".into(),
+            openai_model: "gpt-5.4-mini".into(),
+            mistral_model: "mistral-small-latest".into(),
+            mode: "brut".into(),
+            target_language: "en".into(),
+            languages: ["en", "es", "de", "it"].map(String::from).to_vec(),
+            style: "professionnel".into(),
+            custom: String::new(),
+            prompts: Vec::new(),
+        }
+    }
+}
+
+/// Nombre de raccourcis « mode direct ».
+pub const DIRECT_SLOTS: usize = 3;
+pub const DEFAULT_DIRECT_SHORTCUTS: [&str; DIRECT_SLOTS] =
+    ["Ctrl+Alt+F1", "Ctrl+Alt+F2", "Ctrl+Alt+F3"];
+pub const DEFAULT_DIRECT_MODES: [&str; DIRECT_SLOTS] = ["reecrire:message", "traduire:en", ""];
+
+/// Consigne personnalisée de transformation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct CustomPrompt {
+    pub name: String,
+    pub text: String,
+}
+
+impl TransformConfig {
+    /// Raccourci et mode de chaque emplacement « mode direct » (vides si
+    /// non réglés).
+    pub fn direct(&self) -> [(String, String); DIRECT_SLOTS] {
+        std::array::from_fn(|i| {
+            (
+                self.direct_shortcuts
+                    .get(i)
+                    .map_or("", |s| s.trim())
+                    .to_owned(),
+                self.direct_modes.get(i).map_or("", |s| s.trim()).to_owned(),
+            )
+        })
+    }
+
+    /// Raccourcis « mode direct » à enregistrer : ceux qui ont un mode.
+    pub fn direct_bindings(&self) -> [String; DIRECT_SLOTS] {
+        self.direct().map(|(shortcut, mode)| {
+            if mode.is_empty() || mode == "brut" {
+                String::new()
+            } else {
+                shortcut
+            }
+        })
+    }
+
+    /// IA de transformation (OpenAI si la valeur est inconnue ; jamais le
+    /// serveur local, qui ne sert qu'à la transcription).
+    pub fn provider(&self) -> Provider {
+        match Provider::parse(&self.provider) {
+            Some(Provider::Mistral) => Provider::Mistral,
+            _ => Provider::OpenAi,
+        }
+    }
+
+    /// Modèle de l'IA choisie.
+    pub fn model(&self) -> String {
+        let (model, default) = match self.provider() {
+            Provider::Mistral => (&self.mistral_model, "mistral-small-latest"),
+            _ => (&self.openai_model, "gpt-5.4-mini"),
+        };
+        let model = model.trim();
+        if model.is_empty() { default } else { model }.to_owned()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -144,7 +385,7 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            accent: "#7C83FF".into(),
+            accent: "#F59E0B".into(),
         }
     }
 }
@@ -306,6 +547,8 @@ impl Default for Config {
             inject: InjectConfig::default(),
             indicator: IndicatorConfig::default(),
             ui: UiConfig::default(),
+            transform: TransformConfig::default(),
+            reunion: ReunionConfig::default(),
         }
     }
 }
@@ -406,7 +649,7 @@ impl Provider {
     pub fn default_model(self) -> &'static str {
         match self {
             Self::OpenAi => "gpt-4o-transcribe",
-            Self::Mistral => "voxtral-mini-latest",
+            Self::Mistral => "voxtral-mini-transcribe-3",
             Self::Local => "mistralai/Voxtral-Mini-4B-Realtime-2602",
         }
     }
@@ -420,7 +663,7 @@ impl Provider {
     pub fn default_realtime_model(self) -> &'static str {
         match self {
             Self::OpenAi => "gpt-live-transcribe",
-            Self::Mistral => "voxtral-mini-transcribe-realtime-2602",
+            Self::Mistral => "voxtral-mini-transcribe-realtime-3",
             Self::Local => "",
         }
     }
@@ -557,6 +800,26 @@ mod tests {
     }
 
     #[test]
+    fn transform_provider_and_model() {
+        let mut t = TransformConfig::default();
+        assert_eq!(
+            (t.provider(), t.model().as_str()),
+            (Provider::OpenAi, "gpt-5.4-mini")
+        );
+        t.provider = "Mistral".into();
+        assert_eq!(t.model(), "mistral-small-latest");
+        t.mistral_model = " mistral-medium-latest ".into();
+        assert_eq!(t.model(), "mistral-medium-latest");
+        // Le serveur local ne sert qu'à la transcription.
+        t.provider = "local".into();
+        assert_eq!(t.provider(), Provider::OpenAi);
+        let cfg =
+            Config::parse("[[transform.prompts]]\nname = \"Mail\"\ntext = \"Poli.\"\n").unwrap();
+        assert_eq!(cfg.transform.prompts[0].name, "Mail");
+        assert_eq!(cfg.transform.shortcut, "Ctrl+Alt+T");
+    }
+
+    #[test]
     fn missing_fields_take_defaults() {
         let cfg = Config::parse("[api]\nmodel = \"whisper-1\"\n").unwrap();
         assert_eq!(cfg.api.model, "whisper-1");
@@ -577,7 +840,7 @@ mod tests {
         let m = cfg.endpoint(Provider::Mistral, env);
         assert_eq!(m.api_key.as_deref(), Some("sk-env"));
         assert_eq!(m.base_url, "https://api.mistral.ai/v1");
-        assert_eq!(m.model, "voxtral-mini-latest");
+        assert_eq!(m.model, "voxtral-mini-transcribe-3");
         cfg.mistral.api_key = "mk".into();
         assert_eq!(
             cfg.endpoint(Provider::Mistral, env).api_key.as_deref(),
@@ -596,7 +859,7 @@ mod tests {
         let cfg = Config::parse("[mistral]\napi_key = \"mk\"\n").unwrap();
         let m = cfg.endpoint(Provider::Mistral, |_| None);
         assert_eq!(m.base_url, "https://api.mistral.ai/v1");
-        assert_eq!(m.model, "voxtral-mini-latest");
+        assert_eq!(m.model, "voxtral-mini-transcribe-3");
         assert_eq!(m.api_key.as_deref(), Some("mk"));
         let l = cfg.endpoint(Provider::Local, |_| None);
         assert_eq!(l.base_url, "http://localhost:8000/v1");
@@ -612,13 +875,13 @@ mod tests {
         assert!(cfg.uses_realtime());
         assert_eq!(
             cfg.realtime_model(Provider::Mistral),
-            "voxtral-mini-transcribe-realtime-2602"
+            "voxtral-mini-transcribe-realtime-3"
         );
         // Une section [mistral] ancienne, sans realtime_model.
         cfg.mistral.realtime_model.clear();
         assert_eq!(
             cfg.realtime_model(Provider::Mistral),
-            "voxtral-mini-transcribe-realtime-2602"
+            "voxtral-mini-transcribe-realtime-3"
         );
         cfg.api.provider = "local".into();
         assert!(!cfg.uses_realtime());

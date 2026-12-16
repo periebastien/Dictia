@@ -198,7 +198,7 @@ Les Statistiques distinguent chaque fournisseur et chaque modèle.
     `gpt-live-transcribe`, vos termes du Vocabulaire sont transmis comme
     mots-clés ; avec `gpt-4o-transcribe`, comme prompt.
   - Mistral : `/v1/audio/transcriptions/realtime`, PCM 16 kHz, modèles
-    Voxtral Realtime (`voxtral-mini-transcribe-realtime-2602` par défaut,
+    Voxtral Realtime (`voxtral-mini-transcribe-realtime-3` par défaut,
     réglage `realtime_model` de `[mistral]`) ; vos termes partent en
     `context_bias`.
 
@@ -240,6 +240,35 @@ fournisseur, le modèle et l'attente des touches.
 Fermer la fenêtre la libère entièrement : Dictia continue de tourner dans la
 zone de notification.
 
+### Transformation par IA et barre réduite
+
+Selon le **mode actif** (choisi dans la barre réduite ou les réglages), le
+texte dicté est retravaillé par une IA avant d'être tapé, quel que soit le
+raccourci (bascule ou maintien) :
+
+- **Traduire** dans une langue choisie (les langues proposées se règlent) ;
+- **Réécrire** : professionnel, plus court, corriger les fautes, amical ;
+- **Personnalisé** : vos propres consignes (« Rédige un e-mail poli… »).
+
+Le mode se change d'un clic avec la **pastille de l'en-tête** (« → Anglais ▾ »),
+dans l'onglet **Modes** (qui gère aussi les langues et les consignes), dans la
+barre réduite, ou par un clic droit sur l'icône près de l'horloge (sous-menu
+*Mode*). En mode *Brut*, rien ne change. Le raccourci **Dicter en brut**
+(`Ctrl+Alt+T` par défaut) tape le texte tel que dicté, sans tenir compte du
+mode. L'IA est celle d'OpenAI
+ou de Mistral, avec la clé déjà saisie ; le modèle se choisit dans
+*Réglages → Transformation par IA* (`gpt-5.4-mini` par défaut, le plus rapide ;
+la réflexion des modèles GPT-5 est désactivée pour répondre au plus vite) (bouton pour lire la liste des modèles
+chez le fournisseur). La réponse est tapée au fil de l'eau ; si l'IA échoue,
+le texte brut est tapé et le problème est signalé. L'historique garde les
+deux versions (*Voir l'original*).
+
+L'icône **Mode réduit** de l'en-tête transforme la fenêtre en une petite
+barre qui reste au premier plan : état de la dictée, choix du mode, bouton
+micro (dicte avec le mode actif dans l'application utilisée juste avant),
+annulation et retour à la fenêtre complète. La barre se déplace à la
+souris.
+
 En cas d'erreur (réseau, clé invalide, micro), un son système retentit,
 l'icône devient grise et le détail est écrit dans `dictia.log`.
 
@@ -251,3 +280,25 @@ l'icône devient grise et le détail est écrit dans `dictia.log`.
 - Avec « Laisser le micro ouvert » et le micro de Windows, un changement de
   micro par défaut dans Windows n'est pris en compte qu'après une coupure du
   micro ou un changement de réglage.
+
+## Version Android
+
+Le dossier [`android/`](android/) contient une application Android (Kotlin,
+Android 8 ou plus récent). Elle affiche une bulle flottante par-dessus les
+autres applications. Touchez la bulle pour commencer à parler, puis touchez-la
+de nouveau : le texte est écrit dans le champ où se trouve le curseur.
+
+- **Installation** : sur le téléphone, ouvrez
+  <https://github.com/periebastien/Dictia/releases/download/android-latest/dictia.apk>
+  (connecté à GitHub), puis ouvrez le fichier téléchargé en autorisant les
+  sources inconnues. Cette adresse donne toujours la dernière version.
+- **Mise en route** : ouvrez Dictia, autorisez le micro, puis activez Dictia
+  dans *Accessibilité*. Si l'interrupteur est grisé, allez dans *Applications
+  › Dictia › ⋮ › Autoriser les paramètres restreints*.
+- **Réglages** : fournisseur (OpenAI ou Mistral), clé API, mode (standard
+  ou temps réel, avec repli automatique), modèle, langue et limite des textes
+  courts. L'onglet *Vocabulaire* gère le contexte, les termes et les
+  remplacements ; *Importer* / *Exporter* échangent le fichier `vocab.toml`
+  avec la version Windows.
+- **Compilation** : `cd android && ./gradlew assembleDebug`. Il faut le JDK 17
+  et le SDK Android.
