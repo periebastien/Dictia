@@ -543,7 +543,7 @@ mod tests {
             view.providers[1].realtime_model,
             "voxtral-mini-transcribe-realtime-3"
         );
-        assert_eq!(view.providers[1].realtime_models.len(), 1);
+        assert_eq!(view.providers[1].realtime_models.len(), 2);
         assert!(
             !SettingsView::new(&Config::default(), |_| None, false, &[]).providers[0].api_key_set
         );

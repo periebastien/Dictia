@@ -38,8 +38,12 @@ pub const MODELS: [&str; 4] = [
 ];
 
 /// Modèles Voxtral Realtime proposés (`…-realtime-2602` n'est plus proposé :
-/// ses sessions échouent et chaque dictée repassait en Standard).
-pub const MISTRAL_MODELS: [&str; 1] = ["voxtral-mini-transcribe-realtime-3"];
+/// ses sessions échouent et chaque dictée repassait en Standard). La 3.1
+/// (déc. 2026, en préversion) est au choix ; la 3 reste le défaut.
+pub const MISTRAL_MODELS: [&str; 2] = [
+    "voxtral-mini-transcribe-realtime-3",
+    "voxtral-mini-transcribe-realtime-3-1",
+];
 
 /// Modèles realtime d'un fournisseur.
 pub fn models(provider: Provider) -> &'static [&'static str] {
