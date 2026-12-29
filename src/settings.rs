@@ -610,10 +610,10 @@ mod tests {
         .is_err());
         assert_eq!(
             c(Change::TransformModel {
-                value: "gpt-4.1".into()
+                value: "mistral-medium-latest".into()
             })
-            .openai_model,
-            "gpt-4.1"
+            .mistral_model,
+            "mistral-medium-latest"
         );
         let t = c(Change::TransformMode {
             value: "traduire:es".into(),
