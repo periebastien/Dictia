@@ -527,7 +527,7 @@ mod tests {
         let view = SettingsView::new(&config, env, true, &[]);
         let json = serde_json::to_string(&view).unwrap();
         assert!(!json.contains("secret"), "{json}");
-        assert_eq!(view.provider, "openai");
+        assert_eq!(view.provider, "mistral");
         let ids: Vec<_> = view.providers.iter().map(|p| p.id).collect();
         assert_eq!(ids, ["openai", "mistral", "local"]);
         assert_eq!(view.providers[0].api_key_hint, "sk-…1234");
@@ -568,6 +568,7 @@ mod tests {
     fn settings_view_for_the_transformation() {
         let mut config = Config::default();
         config.api.api_key = "sk-proj-1234567890abcd".into();
+        config.transform.provider = "openai".into();
         let view = SettingsView::new(&config, |_| None, false, &[]);
         let t = &view.transform;
         assert!(t.ready);

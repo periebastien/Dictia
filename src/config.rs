@@ -29,7 +29,7 @@ pub const DEFAULT_CONFIG: &str = r##"# Configuration de Dictia
 # Chaque fournisseur a sa clé, son adresse et son modèle (sections
 # [api] pour OpenAI, [mistral] et [local] ci-dessous), modifiables aussi
 # dans Réglages.
-provider = "openai"
+provider = "mistral"
 # --- OpenAI ---
 # Clé API OpenAI. Laissez vide pour utiliser la variable d'environnement
 # OPENAI_API_KEY. Ne partagez jamais ce fichier s'il contient votre clé.
@@ -58,8 +58,9 @@ timeout_secs = 30
 # Clé API Mistral. Laissez vide pour utiliser MISTRAL_API_KEY.
 api_key = ""
 base_url = "https://api.mistral.ai/v1"
-# Modèle Voxtral du moteur standard.
-model = "voxtral-mini-transcribe-3"
+# Modèle Voxtral du moteur standard : "voxtral-small-transcribe-3" (le plus
+# précis) ou "voxtral-mini-transcribe-3" (un peu plus rapide).
+model = "voxtral-small-transcribe-3"
 # Modèle Voxtral du moteur realtime (choisi avec engine = "realtime").
 realtime_model = "voxtral-mini-transcribe-realtime-3"
 
@@ -133,7 +134,7 @@ shortcut = "Ctrl+Alt+T"
 direct_shortcuts = ["Ctrl+Alt+F1", "Ctrl+Alt+F2", "Ctrl+Alt+F3"]
 direct_modes = ["reecrire:message", "traduire:en", ""]
 # IA utilisée : "openai" ou "mistral" (avec la clé de ce fournisseur).
-provider = "openai"
+provider = "mistral"
 openai_model = "gpt-5.4-mini"
 mistral_model = "mistral-small-latest"
 # Mode actif : "brut", "traduire", "reecrire" ou "perso".
@@ -304,7 +305,7 @@ impl Default for TransformConfig {
             shortcut: "Ctrl+Alt+T".into(),
             direct_shortcuts: DEFAULT_DIRECT_SHORTCUTS.map(String::from).to_vec(),
             direct_modes: DEFAULT_DIRECT_MODES.map(String::from).to_vec(),
-            provider: "openai".into(),
+            provider: "mistral".into(),
             openai_model: "gpt-5.4-mini".into(),
             mistral_model: "mistral-small-latest".into(),
             mode: "brut".into(),
@@ -421,7 +422,7 @@ pub struct ApiConfig {
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
-            provider: "openai".into(),
+            provider: "mistral".into(),
             api_key: String::new(),
             base_url: "https://api.openai.com/v1".into(),
             engine: ENGINE_STANDARD.into(),
@@ -649,7 +650,7 @@ impl Provider {
     pub fn default_model(self) -> &'static str {
         match self {
             Self::OpenAi => "gpt-4o-transcribe",
-            Self::Mistral => "voxtral-mini-transcribe-3",
+            Self::Mistral => "voxtral-small-transcribe-3",
             Self::Local => "mistralai/Voxtral-Mini-4B-Realtime-2602",
         }
     }
@@ -804,10 +805,11 @@ mod tests {
         let mut t = TransformConfig::default();
         assert_eq!(
             (t.provider(), t.model().as_str()),
-            (Provider::OpenAi, "gpt-5.4-mini")
+            (Provider::Mistral, "mistral-small-latest")
         );
+        t.provider = "OpenAI".into();
+        assert_eq!(t.model(), "gpt-5.4-mini");
         t.provider = "Mistral".into();
-        assert_eq!(t.model(), "mistral-small-latest");
         t.mistral_model = " mistral-medium-latest ".into();
         assert_eq!(t.model(), "mistral-medium-latest");
         // Le serveur local ne sert qu'à la transcription.
@@ -830,7 +832,7 @@ mod tests {
     #[test]
     fn providers_and_their_keys() {
         let mut cfg = Config::default();
-        assert_eq!(cfg.provider(), Provider::OpenAi);
+        assert_eq!(cfg.provider(), Provider::Mistral);
         cfg.api.provider = "Mistral".into();
         assert_eq!(cfg.provider(), Provider::Mistral);
         cfg.api.provider = "inconnu".into();
@@ -840,7 +842,7 @@ mod tests {
         let m = cfg.endpoint(Provider::Mistral, env);
         assert_eq!(m.api_key.as_deref(), Some("sk-env"));
         assert_eq!(m.base_url, "https://api.mistral.ai/v1");
-        assert_eq!(m.model, "voxtral-mini-transcribe-3");
+        assert_eq!(m.model, "voxtral-small-transcribe-3");
         cfg.mistral.api_key = "mk".into();
         assert_eq!(
             cfg.endpoint(Provider::Mistral, env).api_key.as_deref(),
@@ -859,7 +861,7 @@ mod tests {
         let cfg = Config::parse("[mistral]\napi_key = \"mk\"\n").unwrap();
         let m = cfg.endpoint(Provider::Mistral, |_| None);
         assert_eq!(m.base_url, "https://api.mistral.ai/v1");
-        assert_eq!(m.model, "voxtral-mini-transcribe-3");
+        assert_eq!(m.model, "voxtral-small-transcribe-3");
         assert_eq!(m.api_key.as_deref(), Some("mk"));
         let l = cfg.endpoint(Provider::Local, |_| None);
         assert_eq!(l.base_url, "http://localhost:8000/v1");
