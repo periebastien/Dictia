@@ -57,7 +57,8 @@ class KeysView(context: Context) : View(context) {
     private class Placed(val key: KeyLayout.Key, val rect: RectF)
 
     private val density = resources.displayMetrics.density
-    private val rowHeight = (54 * density).toInt()
+    /** 54 dp, moins sur un écran bas (téléphone en paysage) pour laisser voir le champ. */
+    private val rowHeight = minOf(54 * density, resources.displayMetrics.heightPixels * 0.105f).toInt()
 
     /** Hauteur des quatre rangées de touches (sans la barre du haut). */
     val keysHeight get() = rowHeight * 4

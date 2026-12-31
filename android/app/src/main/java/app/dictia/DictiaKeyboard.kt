@@ -58,6 +58,9 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
     override fun onCreateInputView(): View {
         val density = resources.displayMetrics.density
         val bar = (46 * density).toInt()
+        // Grand écran (Galaxy Z Fold déplié, tablette, paysage) : clavier
+        // centré et limité en largeur, pour des touches à portée des pouces.
+        val content = minOf(resources.displayMetrics.widthPixels, (MAX_WIDTH_DP * density).toInt())
 
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -100,16 +103,18 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
         languageButton = language
         styleButton = style
         panel = choices
+        // Vue recréée (écran plié ou déplié, rotation) : aucun panneau ouvert.
+        openPanel = null
         refreshToolbar()
         return FrameLayout(this).apply {
             setBackgroundColor(BACKGROUND)
-            addView(toolbar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, bar))
+            addView(toolbar, FrameLayout.LayoutParams(content, bar, Gravity.CENTER_HORIZONTAL))
             // Les touches par-dessus : la bulle des accents peut couvrir la barre.
-            addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+            addView(view, FrameLayout.LayoutParams(content, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
             // Panneau des langues ou de la mise en forme, à la place des touches.
             addView(
                 choices,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, view.keysHeight).apply { topMargin = bar },
+                FrameLayout.LayoutParams(content, view.keysHeight, Gravity.CENTER_HORIZONTAL).apply { topMargin = bar },
             )
         }
     }
@@ -584,6 +589,7 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
         const val BACKGROUND = 0xFF1C1C21.toInt()
         const val TEXT = 0xFFF2F2F2.toInt()
         const val MUTED = 0xFF9CA3AF.toInt()
+        const val MAX_WIDTH_DP = 600
         const val KEY = 0xFF3A3A40.toInt()
         const val KEY_SPECIAL = 0xFF2A2A30.toInt()
         const val AMBER = 0xFFF59E0B.toInt()
