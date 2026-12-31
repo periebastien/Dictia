@@ -1,14 +1,18 @@
 package app.dictia
 
 import android.annotation.SuppressLint
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -39,10 +43,12 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
     override fun onCreate() {
         super.onCreate()
         dictator = Dictator(this, useMicService = false, listener = this)
+        getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipListener)
     }
 
     override fun onDestroy() {
         dictator.release()
+        getSystemService(ClipboardManager::class.java).removePrimaryClipChangedListener(clipListener)
         super.onDestroy()
     }
 
@@ -57,9 +63,10 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        toolbar.addView(arrow("◀", KeyEvent.KEYCODE_DPAD_LEFT), LinearLayout.LayoutParams(0, bar, 1f))
+        toolbar.addView(arrow("◀", KeyEvent.KEYCODE_DPAD_LEFT), LinearLayout.LayoutParams(0, bar, 0.8f))
         val language = toolButton("Langues") { togglePanel(Panel.LANGUAGES) }
         toolbar.addView(language, toolParams(bar))
+        toolbar.addView(iconButton("📋", "Presse-papiers") { togglePanel(Panel.CLIPS) }, toolParams(bar, 0.9f))
         val micSize = (36 * density).toInt()
         val bubble = BubbleView(this).apply {
             contentDescription = "Dicter"
@@ -78,9 +85,10 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
             },
             LinearLayout.LayoutParams(0, bar, 1f),
         )
+        toolbar.addView(iconButton("😊", "Émoticônes") { togglePanel(Panel.EMOJIS) }, toolParams(bar, 0.9f))
         val style = toolButton("Mise en forme") { togglePanel(Panel.STYLES) }
         toolbar.addView(style, toolParams(bar))
-        toolbar.addView(arrow("▶", KeyEvent.KEYCODE_DPAD_RIGHT), LinearLayout.LayoutParams(0, bar, 1f))
+        toolbar.addView(arrow("▶", KeyEvent.KEYCODE_DPAD_RIGHT), LinearLayout.LayoutParams(0, bar, 0.8f))
 
         val view = KeysView(this).apply {
             topInset = bar
@@ -108,7 +116,7 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
 
     // --- Barre du haut : langues et mise en forme -----------------------------
 
-    private enum class Panel { LANGUAGES, STYLES }
+    private enum class Panel { LANGUAGES, STYLES, CLIPS, EMOJIS }
 
     private var panel: ScrollView? = null
     private var openPanel: Panel? = null
@@ -117,10 +125,16 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    private fun toolParams(bar: Int) = LinearLayout.LayoutParams(0, bar - dp(10), 1.2f).apply {
-        marginStart = dp(3)
-        marginEnd = dp(3)
+    private fun toolParams(bar: Int, weight: Float = 1.2f) = LinearLayout.LayoutParams(0, bar - dp(10), weight).apply {
+        marginStart = dp(2)
+        marginEnd = dp(2)
     }
+
+    private fun iconButton(icon: String, description: String, onClick: () -> Unit) =
+        toolButton(description, onClick).apply {
+            text = icon
+            textSize = 17f
+        }
 
     private fun toolButton(description: String, onClick: () -> Unit) = TextView(this).apply {
         contentDescription = description
@@ -164,7 +178,15 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
         val panel = panel ?: return
         openPanel = which
         panel.removeAllViews()
-        panel.addView(if (which == Panel.LANGUAGES) languagesContent() else stylesContent())
+        panel.addView(
+            when (which) {
+                Panel.LANGUAGES -> languagesContent()
+                Panel.STYLES -> stylesContent()
+                Panel.CLIPS -> clipsContent()
+                Panel.EMOJIS -> emojisContent()
+            },
+        )
+        panel.scrollTo(0, 0)
         panel.visibility = View.VISIBLE
         keys?.visibility = View.INVISIBLE
     }
@@ -220,6 +242,140 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
                 save { it.copy(style = id) }
                 closePanel()
             }
+        }
+    }
+
+    // --- Presse-papiers -------------------------------------------------------
+
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { rememberClip() }
+
+    /** Garde le texte copié (sauf s'il est marqué sensible, ex. mot de passe). */
+    private fun rememberClip() {
+        val clip = runCatching { getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull() ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
+        ) {
+            return
+        }
+        val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() ?: return
+        if (text.isNotBlank()) Clips.addClip(this, text)
+    }
+
+    private fun clipsContent(): View {
+        val clips = Clips.clips(this)
+        return column().apply {
+            val header = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(
+                label("Presse-papiers : touchez pour coller"),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            if (clips.isNotEmpty()) {
+                header.addView(
+                    chip("Tout effacer", false) {
+                        Clips.clearClips(this@DictiaKeyboard)
+                        showPanel(Panel.CLIPS)
+                    },
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) },
+                )
+            }
+            addView(header)
+            if (clips.isEmpty()) {
+                addView(label("Copiez du texte : il apparaîtra ici."))
+            }
+            for (text in clips) {
+                val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+                row.addView(
+                    chip(text.trim(), false) {
+                        currentInputConnection?.commitText(text, 1)
+                        closePanel()
+                    }.apply {
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                    },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) },
+                )
+                row.addView(
+                    chip("✕", false) {
+                        Clips.removeClip(this@DictiaKeyboard, text)
+                        showPanel(Panel.CLIPS)
+                    }.apply { contentDescription = "Retirer" },
+                    LinearLayout.LayoutParams(dp(44), dp(44)).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) },
+                )
+                addView(row)
+            }
+        }
+    }
+
+    // --- Émoticônes ----------------------------------------------------------
+
+    private fun emojisContent(): View = column().apply {
+        val header = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        header.addView(
+            chip("ABC", false) { closePanel() },
+            LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) },
+        )
+        header.addView(
+            chip("⌫", false) { onDelete() },
+            LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) },
+        )
+        addView(header)
+        val recent = Clips.recentEmojis(this@DictiaKeyboard)
+        if (recent.isNotEmpty()) {
+            title("Récents")
+            emojiGrid(recent)
+        }
+        for ((name, emojis) in Clips.EMOJIS) {
+            title(name)
+            emojiGrid(emojis)
+        }
+    }
+
+    private fun LinearLayout.emojiGrid(emojis: List<String>) {
+        val columns = 8
+        for (chunk in emojis.chunked(columns)) {
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            for (emoji in chunk) {
+                row.addView(
+                    TextView(context).apply {
+                        text = emoji
+                        textSize = 24f
+                        gravity = Gravity.CENTER
+                        setOnClickListener {
+                            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            currentInputConnection?.commitText(emoji, 1)
+                            Clips.addEmoji(this@DictiaKeyboard, emoji)
+                        }
+                    },
+                    LinearLayout.LayoutParams(0, dp(46), 1f),
+                )
+            }
+            repeat(columns - chunk.size) { row.addView(View(context), LinearLayout.LayoutParams(0, dp(46), 1f)) }
+            addView(row)
+        }
+    }
+
+    private fun label(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(MUTED)
+        setPadding(dp(4), dp(8), dp(4), dp(6))
+    }
+
+    private fun chip(text: String, on: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTextColor(if (on) INK else TEXT)
+        background = rounded(if (on) AMBER else KEY)
+        setPadding(dp(10), 0, dp(10), 0)
+        setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onClick()
         }
     }
 
@@ -323,6 +479,8 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
         closePanel()
         refreshToolbar()
         updateShift()
+        // Texte copié pendant que le clavier n'écoutait pas.
+        rememberClip()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
