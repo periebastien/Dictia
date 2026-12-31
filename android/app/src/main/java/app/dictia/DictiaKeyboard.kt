@@ -2,6 +2,8 @@ package app.dictia
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +18,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -55,6 +58,8 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
             gravity = Gravity.CENTER_VERTICAL
         }
         toolbar.addView(arrow("◀", KeyEvent.KEYCODE_DPAD_LEFT), LinearLayout.LayoutParams(0, bar, 1f))
+        val language = toolButton("Langues") { togglePanel(Panel.LANGUAGES) }
+        toolbar.addView(language, toolParams(bar))
         val micSize = (36 * density).toInt()
         val bubble = BubbleView(this).apply {
             contentDescription = "Dicter"
@@ -73,19 +78,198 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
             },
             LinearLayout.LayoutParams(0, bar, 1f),
         )
+        val style = toolButton("Mise en forme") { togglePanel(Panel.STYLES) }
+        toolbar.addView(style, toolParams(bar))
         toolbar.addView(arrow("▶", KeyEvent.KEYCODE_DPAD_RIGHT), LinearLayout.LayoutParams(0, bar, 1f))
 
         val view = KeysView(this).apply {
             topInset = bar
             listener = this@DictiaKeyboard
         }
+        val choices = ScrollView(this).apply { visibility = View.GONE }
         mic = bubble
         keys = view
+        languageButton = language
+        styleButton = style
+        panel = choices
+        refreshToolbar()
         return FrameLayout(this).apply {
             setBackgroundColor(BACKGROUND)
             addView(toolbar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, bar))
             // Les touches par-dessus : la bulle des accents peut couvrir la barre.
             addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+            // Panneau des langues ou de la mise en forme, à la place des touches.
+            addView(
+                choices,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, view.keysHeight).apply { topMargin = bar },
+            )
+        }
+    }
+
+    // --- Barre du haut : langues et mise en forme -----------------------------
+
+    private enum class Panel { LANGUAGES, STYLES }
+
+    private var panel: ScrollView? = null
+    private var openPanel: Panel? = null
+    private var languageButton: TextView? = null
+    private var styleButton: TextView? = null
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun toolParams(bar: Int) = LinearLayout.LayoutParams(0, bar - dp(10), 1.2f).apply {
+        marginStart = dp(3)
+        marginEnd = dp(3)
+    }
+
+    private fun toolButton(description: String, onClick: () -> Unit) = TextView(this).apply {
+        contentDescription = description
+        textSize = 13f
+        gravity = Gravity.CENTER
+        maxLines = 1
+        setTypeface(typeface, Typeface.BOLD)
+        background = rounded(KEY_SPECIAL)
+        setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onClick()
+        }
+    }
+
+    private fun rounded(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(8).toFloat()
+    }
+
+    /** Libellés de la barre : « FR », « FR→EN », « Brut », « Pro »… */
+    private fun refreshToolbar() {
+        val prefs = Prefs.load(this)
+        val spoken = prefs.apiLanguage.uppercase().ifEmpty { "Auto" }
+        val target = Formatting.translateTo(prefs.writeLanguage, prefs.apiLanguage)
+        languageButton?.apply {
+            text = if (target == null) spoken else "$spoken→${target.uppercase()}"
+            setTextColor(if (target == null) TEXT else AMBER)
+        }
+        val style = Formatting.style(prefs.style)
+        styleButton?.apply {
+            text = style?.short ?: "Brut"
+            setTextColor(if (style == null) TEXT else AMBER)
+        }
+    }
+
+    private fun togglePanel(which: Panel) {
+        if (openPanel == which) closePanel() else showPanel(which)
+    }
+
+    private fun showPanel(which: Panel) {
+        val panel = panel ?: return
+        openPanel = which
+        panel.removeAllViews()
+        panel.addView(if (which == Panel.LANGUAGES) languagesContent() else stylesContent())
+        panel.visibility = View.VISIBLE
+        keys?.visibility = View.INVISIBLE
+    }
+
+    private fun closePanel() {
+        openPanel = null
+        panel?.visibility = View.GONE
+        keys?.visibility = View.VISIBLE
+    }
+
+    private fun save(change: (Prefs) -> Prefs) {
+        change(Prefs.load(this)).save(this)
+        refreshToolbar()
+    }
+
+    private fun languagesContent(): View {
+        val prefs = Prefs.load(this)
+        val enabled = Formatting.parseLanguages(prefs.languages)
+        val spoken = prefs.apiLanguage
+        val target = Formatting.translateTo(prefs.writeLanguage, spoken).orEmpty()
+        return column().apply {
+            title("Je parle")
+            grid(listOf("auto" to "Auto") + enabled.map { it to Formatting.languageName(it) }, spoken.ifEmpty { "auto" }) { code ->
+                save { it.copy(language = code) }
+                closePanel()
+            }
+            title("J'écris en")
+            grid(listOf("" to "Comme je parle") + enabled.map { it to Formatting.languageName(it) }, target) { code ->
+                save { it.copy(writeLanguage = code) }
+                closePanel()
+            }
+            title("Langues proposées")
+            grid(Formatting.LANGUAGES, null, selected = { it in enabled }) { code ->
+                val now = if (code in enabled) enabled - code else enabled + code
+                save {
+                    it.copy(
+                        languages = now.joinToString(","),
+                        writeLanguage = if (it.writeLanguage == code && code !in now) "" else it.writeLanguage,
+                        language = if (it.language == code && code !in now) "auto" else it.language,
+                    )
+                }
+                showPanel(Panel.LANGUAGES)
+            }
+        }
+    }
+
+    private fun stylesContent(): View {
+        val prefs = Prefs.load(this)
+        val current = Formatting.style(prefs.style)?.id.orEmpty()
+        return column().apply {
+            title("Mise en forme par l'IA")
+            grid(listOf("" to "Brut") + Formatting.STYLES.map { it.id to it.name }, current, columns = 2) { id ->
+                save { it.copy(style = id) }
+                closePanel()
+            }
+        }
+    }
+
+    private fun column() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(6), dp(2), dp(6), dp(8))
+    }
+
+    private fun LinearLayout.title(text: String) {
+        addView(
+            TextView(context).apply {
+                this.text = text
+                textSize = 12f
+                setTextColor(MUTED)
+                setPadding(dp(4), dp(8), dp(4), dp(2))
+            },
+        )
+    }
+
+    /** Boutons en grille ; `current` (ou `selected`) indique ceux en surbrillance. */
+    private fun LinearLayout.grid(
+        items: List<Pair<String, String>>,
+        current: String?,
+        columns: Int = 3,
+        selected: (String) -> Boolean = { it == current },
+        onPick: (String) -> Unit,
+    ) {
+        for (chunk in items.chunked(columns)) {
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((id, label) in chunk) {
+                val on = selected(id)
+                row.addView(
+                    TextView(context).apply {
+                        text = label
+                        textSize = 14f
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        setTextColor(if (on) INK else TEXT)
+                        background = rounded(if (on) AMBER else KEY)
+                        setOnClickListener {
+                            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onPick(id)
+                        }
+                    },
+                    LinearLayout.LayoutParams(0, dp(40), 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) },
+                )
+            }
+            // Cases vides pour garder la même largeur de bouton sur la dernière rangée.
+            repeat(columns - chunk.size) { row.addView(View(context), LinearLayout.LayoutParams(0, dp(40), 1f)) }
+            addView(row)
         }
     }
 
@@ -136,6 +320,8 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
             else -> "↵"
         }
         if (!restarting) shift.auto(false)
+        closePanel()
+        refreshToolbar()
         updateShift()
     }
 
@@ -239,5 +425,10 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
     private companion object {
         const val BACKGROUND = 0xFF1C1C21.toInt()
         const val TEXT = 0xFFF2F2F2.toInt()
+        const val MUTED = 0xFF9CA3AF.toInt()
+        const val KEY = 0xFF3A3A40.toInt()
+        const val KEY_SPECIAL = 0xFF2A2A30.toInt()
+        const val AMBER = 0xFFF59E0B.toInt()
+        const val INK = 0xFF0E0E12.toInt()
     }
 }

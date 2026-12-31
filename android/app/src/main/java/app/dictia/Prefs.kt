@@ -16,6 +16,12 @@ data class Prefs(
     val mistralRealtimeModel: String,
     val language: String,
     val shortTextWords: Int,
+    /** Mise en forme (style de [Formatting.STYLES]) ; vide : texte brut. */
+    val style: String = "",
+    /** Langue d'écriture (traduction) ; vide : celle de la dictée. */
+    val writeLanguage: String = "",
+    /** Langues proposées dans le clavier, séparées par des virgules. */
+    val languages: String = Formatting.DEFAULT_LANGUAGES,
 ) {
     val isMistral: Boolean get() = provider == MISTRAL
     val realtime: Boolean get() = engine == REALTIME
@@ -40,6 +46,9 @@ data class Prefs(
             .putString("mistral_realtime_model", mistralRealtimeModel.trim())
             .putString("language", language.trim())
             .putInt("short_text_words", shortTextWords)
+            .putString("style", style)
+            .putString("write_language", writeLanguage)
+            .putString("languages", languages)
             .apply()
     }
 
@@ -91,6 +100,9 @@ data class Prefs(
                 mistralRealtimeModel = text("mistral_realtime_model", models(MISTRAL, REALTIME)[0]),
                 language = text("language", "fr"),
                 shortTextWords = p.getInt("short_text_words", 3),
+                style = p.getString("style", "").orEmpty(),
+                writeLanguage = p.getString("write_language", "").orEmpty(),
+                languages = p.getString("languages", null) ?: Formatting.DEFAULT_LANGUAGES,
             )
         }
 

@@ -58,6 +58,9 @@ class KeysView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
     private val rowHeight = (54 * density).toInt()
+
+    /** Hauteur des quatre rangées de touches (sans la barre du haut). */
+    val keysHeight get() = rowHeight * 4
     private val gap = 3 * density
     private val radius = 7 * density
     private var placed = emptyList<Placed>()
@@ -74,7 +77,7 @@ class KeysView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(width, topInset + rowHeight * 4)
+        setMeasuredDimension(width, topInset + keysHeight)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutKeys()

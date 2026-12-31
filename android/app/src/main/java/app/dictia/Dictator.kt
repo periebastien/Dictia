@@ -114,6 +114,7 @@ class Dictator(
                     Transcriber(prefs, vocab).transcribe(Audio.wav(it, rate))
                 }
                 text?.trim()?.takeUnless { it.isEmpty() || vocab.isPromptEcho(it) }
+                    ?.let { format(it, prefs, vocab) }
             }
             main.post {
                 if (released || current != generation) return@post
@@ -122,14 +123,32 @@ class Dictator(
                     if (text == null) {
                         listener.onMessage("Aucune parole détectée.", false)
                     } else {
-                        val short = TextTools.stripShortPunctuation(text, prefs.shortTextWords)
-                        listener.onText(vocab.apply(short))
+                        listener.onText(text)
                     }
                 }.onFailure {
                     Prefs.setProblem(context, "Transcription : ${it.message}")
                     listener.onMessage("Erreur : ${it.message}", false)
                 }
             }
+        }
+    }
+
+    /**
+     * Texte final : vocabulaire appliqué, puis mise en forme ou traduction
+     * par l'IA si elles sont choisies (texte brut si l'IA échoue).
+     */
+    private fun format(text: String, prefs: Prefs, vocab: Vocab): String {
+        val target = Formatting.translateTo(prefs.writeLanguage, prefs.apiLanguage)
+        val system = Formatting.systemPrompt(prefs.style, target, vocab.terms)
+            ?: return vocab.apply(TextTools.stripShortPunctuation(text, prefs.shortTextWords))
+        return try {
+            vocab.apply(Rewriter(prefs).rewrite(system, vocab.apply(text)))
+        } catch (e: Exception) {
+            Prefs.setProblem(context, "Mise en forme : ${e.message}")
+            main.post {
+                if (!released) listener.onMessage("Mise en forme impossible : texte brut.", false)
+            }
+            vocab.apply(text)
         }
     }
 
