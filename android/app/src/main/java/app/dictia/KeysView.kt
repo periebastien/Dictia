@@ -10,7 +10,6 @@ import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import app.dictia.KeyLayout.Kind
 
 /**
@@ -197,7 +196,7 @@ class KeysView(context: Context) : View(context) {
                 listener?.onDelete()
                 timer.postDelayed(repeatDelete, REPEAT_START_MS)
             }
-            Kind.CHAR, Kind.SPACE -> timer.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+            Kind.CHAR, Kind.SPACE -> timer.postDelayed(longPress, LONG_PRESS_MS)
             else -> Unit
         }
         invalidate()
@@ -262,6 +261,7 @@ class KeysView(context: Context) : View(context) {
     }
 
     private companion object {
+        const val LONG_PRESS_MS = 300L
         const val REPEAT_START_MS = 400L
         const val REPEAT_MS = 50L
         const val KEY = 0xFF3A3A40.toInt()
