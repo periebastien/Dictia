@@ -1,0 +1,178 @@
+package app.dictia
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+
+/**
+ * Une dictée complète (micro → transcription → texte prêt à taper), partagée
+ * par la bulle (DictiaService) et le clavier (DictiaKeyboard). Toutes les
+ * méthodes et tous les rappels s'exécutent sur le thread principal.
+ *
+ * `useMicService` : la bulle passe par le service de premier plan « micro » ;
+ * le clavier, visible à l'écran, enregistre directement.
+ */
+class Dictator(
+    private val context: Context,
+    private val useMicService: Boolean,
+    private val listener: Listener,
+) {
+    enum class State { IDLE, RECORDING, PROCESSING }
+
+    interface Listener {
+        fun onState(state: State)
+
+        /** Texte final, vocabulaire appliqué. */
+        fun onText(text: String)
+
+        /** Message à afficher ; `settings` : ouvrir l'application Dictia. */
+        fun onMessage(message: String, settings: Boolean)
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+
+    var state = State.IDLE
+        private set
+
+    /** Session temps réel de la dictée en cours et fréquence de capture. */
+    private var session: RealtimeSession? = null
+    private var rate = Audio.RATE
+
+    /** Change à chaque dictée : un résultat d'une dictée annulée est ignoré. */
+    private var generation = 0
+    private var released = false
+
+    fun toggle() {
+        when (state) {
+            State.IDLE -> start()
+            State.RECORDING -> finish()
+            State.PROCESSING -> Unit
+        }
+    }
+
+    fun start() {
+        if (state != State.IDLE || released) return
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            listener.onMessage("Autorisez le micro dans l'application Dictia.", true)
+            return
+        }
+        val prefs = Prefs.load(context)
+        if (prefs.apiKey.isBlank()) {
+            listener.onMessage("Ajoutez votre clé API dans l'application Dictia.", true)
+            return
+        }
+        generation++
+        Dictation.onError = { message ->
+            stopRecording()
+            setState(State.IDLE)
+            listener.onMessage(message, false)
+        }
+        val vocab = Prefs.loadVocab(context)
+        // Temps réel : la connexion s'ouvre pendant que l'utilisateur parle.
+        val live = if (prefs.realtime) {
+            runCatching { RealtimeSession(prefs, vocab).also { it.start() } }.getOrNull()
+        } else {
+            null
+        }
+        session = live
+        rate = live?.rate ?: Audio.RATE
+        Dictation.begin(rate, live?.let { it::append })
+        setState(State.RECORDING)
+        if (useMicService) {
+            try {
+                context.startForegroundService(Intent(context, MicService::class.java))
+            } catch (e: Exception) {
+                // Service de premier plan refusé : enregistrement direct.
+                Dictation.startRecorder()
+            }
+        } else {
+            Dictation.startRecorder()
+        }
+        if (live == null) worker.execute { Transcriber(prefs, vocab).warmUp() }
+    }
+
+    fun finish() {
+        if (state != State.RECORDING) return
+        setState(State.PROCESSING)
+        val pcm = Dictation.end()
+        stopMicService()
+        val prefs = Prefs.load(context)
+        val vocab = Prefs.loadVocab(context)
+        val live = session
+        val rate = rate
+        val current = generation
+        session = null
+        worker.execute {
+            val result = runCatching {
+                val text = live?.let { finishLive(it, prefs) } ?: Audio.trimSilence(pcm, rate)?.let {
+                    Transcriber(prefs, vocab).transcribe(Audio.wav(it, rate))
+                }
+                text?.trim()?.takeUnless { it.isEmpty() || vocab.isPromptEcho(it) }
+            }
+            main.post {
+                if (released || current != generation) return@post
+                setState(State.IDLE)
+                result.onSuccess { text ->
+                    if (text == null) {
+                        listener.onMessage("Aucune parole détectée.", false)
+                    } else {
+                        val short = TextTools.stripShortPunctuation(text, prefs.shortTextWords)
+                        listener.onText(vocab.apply(short))
+                    }
+                }.onFailure {
+                    Prefs.setProblem(context, "Transcription : ${it.message}")
+                    listener.onMessage("Erreur : ${it.message}", false)
+                }
+            }
+        }
+    }
+
+    /** Abandonne la dictée en cours (micro coupé, résultat ignoré). */
+    fun cancel() {
+        if (state == State.IDLE) return
+        generation++
+        stopRecording()
+        setState(State.IDLE)
+    }
+
+    fun release() {
+        cancel()
+        released = true
+        worker.shutdown()
+    }
+
+    private fun stopRecording() {
+        Dictation.end()
+        stopMicService()
+        session?.cancel()
+        session = null
+    }
+
+    private fun stopMicService() {
+        if (useMicService) context.stopService(Intent(context, MicService::class.java))
+    }
+
+    private fun setState(newState: State) {
+        state = newState
+        listener.onState(newState)
+    }
+
+    /** Texte du mode temps réel, ou null pour repasser en mode standard. */
+    private fun finishLive(live: RealtimeSession, prefs: Prefs): String? = try {
+        live.finish()
+    } catch (e: Exception) {
+        live.cancel()
+        val cause = (e as? ExecutionException)?.cause ?: e
+        Prefs.setProblem(context, "Temps réel (${prefs.realtimeModel}) : ${cause.message}")
+        main.post {
+            if (!released) listener.onMessage("Temps réel indisponible : envoi classique. Détail dans l'application.", false)
+        }
+        null
+    }
+}
