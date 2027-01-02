@@ -34,6 +34,9 @@ class RealtimeSession(private val prefs: Prefs, private val vocab: Vocab) : WebS
     private var commitSent = false
     private var committedId: String? = null
     private val deltas = StringBuilder()
+
+    /** Texte reconnu jusqu'ici, à chaque progrès (thread du WebSocket). */
+    var onPartial: ((String) -> Unit)? = null
     private val result = CompletableFuture<String>()
 
     fun start() {
@@ -121,12 +124,12 @@ class RealtimeSession(private val prefs: Prefs, private val vocab: Vocab) : WebS
                         webSocket.send(mistralSessionUpdate().toString())
                         markReady()
                     }
-                    "transcription.text.delta" -> deltas.append(event.optString("text"))
+                    "transcription.text.delta" -> addDelta(event.optString("text"))
                     "transcription.done" -> result.complete(event.optString("text", deltas.toString()))
                 }
                 else -> when (type) {
                     "conversation.item.input_audio_transcription.delta" ->
-                        deltas.append(event.optString("delta"))
+                        addDelta(event.optString("delta"))
                     "input_audio_buffer.committed" -> committedId = event.optString("item_id")
                     "conversation.item.input_audio_transcription.completed" -> {
                         val ours = committedId?.let { it == event.optString("item_id") } ?: commitSent
@@ -153,6 +156,11 @@ class RealtimeSession(private val prefs: Prefs, private val vocab: Vocab) : WebS
     }
 
     // --- Messages -----------------------------------------------------------
+
+    private fun addDelta(text: String) {
+        deltas.append(text)
+        onPartial?.invoke(deltas.toString())
+    }
 
     private fun markReady() {
         synchronized(lock) {
