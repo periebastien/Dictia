@@ -19,6 +19,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -294,6 +295,7 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
                 val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
                 row.addView(
                     chip(text.trim(), false) {
+                        lockLive()
                         currentInputConnection?.commitText(text, 1)
                         closePanel()
                     }.apply {
@@ -352,6 +354,7 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
                         gravity = Gravity.CENTER
                         setOnClickListener {
                             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            lockLive()
                             currentInputConnection?.commitText(emoji, 1)
                             Clips.addEmoji(this@DictiaKeyboard, emoji)
                         }
@@ -444,7 +447,7 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
         contentDescription = if (code == KeyEvent.KEYCODE_DPAD_LEFT) "Curseur à gauche" else "Curseur à droite"
         val repeat = object : Runnable {
             override fun run() {
-                sendDownUpKeyEvents(code)
+                moveCursor(code)
                 main.postDelayed(this, 60)
             }
         }
@@ -453,7 +456,7 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
                 MotionEvent.ACTION_DOWN -> {
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     v.alpha = 0.5f
-                    sendDownUpKeyEvents(code)
+                    moveCursor(code)
                     main.postDelayed(repeat, 400)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -465,8 +468,14 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
         }
     }
 
+    private fun moveCursor(code: Int) {
+        lockLive()
+        sendDownUpKeyEvents(code)
+    }
+
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        lockLive()
         val keys = keys ?: return
         val type = info.inputType and InputType.TYPE_MASK_CLASS
         keys.page = if (type == InputType.TYPE_CLASS_NUMBER || type == InputType.TYPE_CLASS_PHONE) {
@@ -489,6 +498,7 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        lockLive()
         // Clavier fermé pendant l'écoute : le micro s'arrête.
         if (dictator.state == Dictator.State.RECORDING) dictator.cancel()
         super.onFinishInputView(finishingInput)
@@ -503,6 +513,8 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        // Plus de texte provisoire dans le champ : message envoyé, par exemple.
+        if (candidatesStart < 0) lockLive()
         updateShift()
     }
 
@@ -528,12 +540,14 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
 
     override fun onChar(text: String) {
         val ic = currentInputConnection ?: return
+        lockLive()
         ic.commitText(text, 1)
         shift.typed()
         keys?.shift = shift.state
     }
 
     override fun onDelete() {
+        lockLive()
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
     }
 
@@ -544,8 +558,12 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
     override fun onKey(key: KeyLayout.Key) {
         val ic = currentInputConnection ?: return
         when (key.kind) {
-            KeyLayout.Kind.SPACE -> ic.commitText(" ", 1)
+            KeyLayout.Kind.SPACE -> {
+                lockLive()
+                ic.commitText(" ", 1)
+            }
             KeyLayout.Kind.ENTER -> {
+                lockLive()
                 val action = enterAction(currentInputEditorInfo)
                 if (action != null) ic.performEditorAction(action) else sendKeyChar('\n')
             }
@@ -562,14 +580,42 @@ class DictiaKeyboard : InputMethodService(), Dictator.Listener, KeysView.Listene
 
     override fun onState(state: Dictator.State) {
         mic?.mode = modeOf(state)
+        // Dictée terminée, annulée ou en erreur : ce qui est affiché reste.
+        if (state != Dictator.State.PROCESSING) {
+            lockLive()
+            live.reset()
+        }
+    }
+
+    private val live = LiveText()
+
+    /** Temps réel : le texte provisoire (souligné) suit la voix. */
+    override fun onPartial(text: String) {
+        val ic = currentInputConnection ?: return
+        if (currentInputEditorInfo?.inputType == InputType.TYPE_NULL) return
+        val wasActive = live.active
+        val piece = live.show(text) { around(ic) }
+        if (wasActive || piece.isNotEmpty()) ic.setComposingText(piece, 1)
     }
 
     /** Texte dicté, avec une espace s'il serait collé au mot voisin. */
     override fun onText(text: String) {
         val ic = currentInputConnection ?: return
-        val before = ic.getTextBeforeCursor(1, 0)?.lastOrNull()
-        val after = ic.getTextAfterCursor(1, 0)?.firstOrNull()
-        ic.commitText(TextTools.spaced(before, after, text), 1)
+        val wasActive = live.active
+        val piece = live.show(text) { around(ic) }
+        // Remplace le texte provisoire, s'il y en a un.
+        if (wasActive || piece.isNotEmpty()) ic.commitText(piece, 1)
+        live.lock()
+    }
+
+    private fun around(ic: InputConnection) =
+        ic.getTextBeforeCursor(1, 0)?.lastOrNull() to ic.getTextAfterCursor(1, 0)?.firstOrNull()
+
+    /** Fige le texte provisoire avant une autre modification du champ. */
+    private fun lockLive() {
+        if (!live.active) return
+        currentInputConnection?.finishComposingText()
+        live.lock()
     }
 
     override fun onMessage(message: String, settings: Boolean) {

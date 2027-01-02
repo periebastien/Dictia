@@ -27,7 +27,10 @@ class Dictator(
     interface Listener {
         fun onState(state: State)
 
-        /** Texte final, vocabulaire appliqué. */
+        /** Début du texte, pendant la dictée en temps réel (texte entier à chaque fois). */
+        fun onPartial(text: String) = Unit
+
+        /** Texte final, vocabulaire appliqué ; suivi de l'état IDLE. */
         fun onText(text: String)
 
         /** Message à afficher ; `settings` : ouvrir l'application Dictia. */
@@ -76,7 +79,15 @@ class Dictator(
         val vocab = Prefs.loadVocab(context)
         // Temps réel : la connexion s'ouvre pendant que l'utilisateur parle.
         val live = if (prefs.realtime) {
-            runCatching { RealtimeSession(prefs, vocab).also { it.start() } }.getOrNull()
+            val current = generation
+            runCatching {
+                RealtimeSession(prefs, vocab).also {
+                    // Avec une mise en forme ou une traduction, l'IA a besoin du
+                    // texte entier : rien n'est affiché avant la fin.
+                    if (!usesAi(prefs)) it.onPartial = { text -> partial(vocab.apply(text.trimStart()), current) }
+                    it.start()
+                }
+            }.getOrNull()
         } else {
             null
         }
@@ -118,7 +129,6 @@ class Dictator(
             }
             main.post {
                 if (released || current != generation) return@post
-                setState(State.IDLE)
                 result.onSuccess { text ->
                     if (text == null) {
                         listener.onMessage("Aucune parole détectée.", false)
@@ -129,9 +139,20 @@ class Dictator(
                     Prefs.setProblem(context, "Transcription : ${it.message}")
                     listener.onMessage("Erreur : ${it.message}", false)
                 }
+                setState(State.IDLE)
             }
         }
     }
+
+    private fun partial(text: String, current: Int) {
+        main.post {
+            if (!released && current == generation && state != State.IDLE) listener.onPartial(text)
+        }
+    }
+
+    private fun usesAi(prefs: Prefs) =
+        Formatting.style(prefs.style) != null ||
+            Formatting.translateTo(prefs.writeLanguage, prefs.apiLanguage) != null
 
     /**
      * Texte final : vocabulaire appliqué, puis mise en forme ou traduction

@@ -250,7 +250,7 @@ window.onState = function (s) {
   $('key').placeholder = hint ? 'Clé enregistrée ' + hint : 'Collez votre clé ' + (s.provider === 'mistral' ? 'Mistral' : 'OpenAI');
   $('key-sub').textContent = hint ? 'Enregistrée. Collez-en une autre pour la remplacer.' : 'Gardée sur ce téléphone uniquement.';
   $('engine-sub').textContent = s.engine === 'realtime'
-    ? 'L\'audio part pendant que vous parlez : le texte arrive presque aussitôt. Repli automatique sur Standard en cas d\'échec.'
+    ? 'Avec le clavier, le texte s\'écrit pendant que vous parlez (sauf mise en forme ou traduction). Avec la bulle, il arrive à la fin. Repli automatique sur Standard en cas d\'échec.'
     : 'L\'audio est envoyé à la fin de la dictée.';
 
   $('test-rt').style.display = s.engine === 'realtime' ? '' : 'none';
