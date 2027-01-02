@@ -11,8 +11,8 @@ android {
         applicationId = "app.dictia"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.3.4"
+        versionCode = 10
+        versionName = "0.6.0"
     }
 
     // Clé de signature de débogage commune (mot de passe public « android ») :

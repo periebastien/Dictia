@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -63,6 +64,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         pushState()
+    }
+
+    /** Retour du sélecteur de clavier (une boîte de dialogue, sans onResume). */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) pushState()
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
@@ -134,6 +141,8 @@ class MainActivity : Activity() {
             .put("version", packageManager.getPackageInfo(packageName, 0).versionName)
             .put("mic", mic)
             .put("bubble", accessibilityEnabled())
+            .put("keyboard", keyboardEnabled())
+            .put("keyboardCurrent", keyboardCurrent())
             .put("provider", prefs.provider)
             .put("engine", prefs.engine)
             .put("keyHint", JSONObject().put(Prefs.OPENAI, keyHint(prefs.openAiKey)).put(Prefs.MISTRAL, keyHint(prefs.mistralKey)))
@@ -160,6 +169,16 @@ class MainActivity : Activity() {
         ).orEmpty()
         val me = ComponentName(this, DictiaService::class.java)
         return enabled.split(':').any { ComponentName.unflattenFromString(it) == me }
+    }
+
+    private fun keyboardEnabled(): Boolean =
+        getSystemService(InputMethodManager::class.java).enabledInputMethodList.any {
+            it.component == ComponentName(this, DictiaKeyboard::class.java)
+        }
+
+    private fun keyboardCurrent(): Boolean {
+        val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        return current != null && ComponentName.unflattenFromString(current) == ComponentName(this, DictiaKeyboard::class.java)
     }
 
     private fun change(kind: String, value: String) {
@@ -192,6 +211,8 @@ class MainActivity : Activity() {
                 requestPermissions(wanted.toTypedArray(), 1)
             }
             "accessibility" -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            "keyboard_settings" -> startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+            "keyboard_pick" -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             "app_settings" -> startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
             )

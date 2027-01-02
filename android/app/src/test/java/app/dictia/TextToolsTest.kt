@@ -22,4 +22,13 @@ class TextToolsTest {
         assertEquals(TextTools.Merged("Un deux", 7), TextTools.merge("Un trois", 3, 8, "deux"))
         assertEquals(TextTools.Merged("Fin.", 4), TextTools.merge("Fin", 3, 3, "."))
     }
+
+    @Test
+    fun spacesAroundDictatedText() {
+        assertEquals("Marc", TextTools.spaced(null, null, "Marc"))
+        assertEquals(" Marc", TextTools.spaced('t', null, "Marc"))
+        assertEquals("Marc", TextTools.spaced(' ', null, "Marc"))
+        assertEquals("deux ", TextTools.spaced(' ', 't', "deux"))
+        assertEquals(".", TextTools.spaced('n', null, "."))
+    }
 }

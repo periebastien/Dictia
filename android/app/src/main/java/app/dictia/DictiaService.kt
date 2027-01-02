@@ -1,12 +1,10 @@
 package app.dictia
 
-import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.os.Bundle
 import android.os.Handler
@@ -20,7 +18,6 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
-import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /**
@@ -31,33 +28,21 @@ import kotlin.math.abs
  * clavier) dans l'application en cours. Elle n'apparaît que lorsqu'un champ
  * de saisie a le curseur (ou pendant une dictée).
  */
-class DictiaService : AccessibilityService() {
-    private enum class State { IDLE, RECORDING, PROCESSING }
-
+class DictiaService : AccessibilityService(), Dictator.Listener {
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
     private lateinit var windowManager: WindowManager
     private var bubble: BubbleView? = null
     private var bubbleShown = true
     private lateinit var params: WindowManager.LayoutParams
-    private var state = State.IDLE
-
-    /** Session temps réel de la dictée en cours et fréquence de capture. */
-    private var session: RealtimeSession? = null
-    private var rate = Audio.RATE
+    private lateinit var dictator: Dictator
+    private val state get() = dictator.state
 
     /** Dernier champ de saisie qui a eu le focus (secours si le focus est perdu). */
     private var lastEditable: AccessibilityNodeInfo? = null
 
     override fun onServiceConnected() {
         windowManager = getSystemService(WindowManager::class.java)
-        Dictation.onError = { message ->
-            session?.cancel()
-            session = null
-            setState(State.IDLE)
-            stopService(Intent(this, MicService::class.java))
-            toast(message)
-        }
+        dictator = Dictator(this, useMicService = true, listener = this)
         showBubble()
     }
 
@@ -69,19 +54,16 @@ class DictiaService : AccessibilityService() {
     }
 
     private val refreshVisibility = Runnable {
-        showBubbleIf(state != State.IDLE || currentEditable() != null)
+        showBubbleIf(state != Dictator.State.IDLE || currentEditable() != null)
     }
 
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        Dictation.onError = null
-        Dictation.end()
-        session?.cancel()
+        if (::dictator.isInitialized) dictator.release()
         main.removeCallbacks(refreshVisibility)
         bubble?.let { runCatching { windowManager.removeView(it) } }
         bubble = null
-        worker.shutdown()
         super.onDestroy()
     }
 
@@ -114,7 +96,7 @@ class DictiaService : AccessibilityService() {
         var startY = 0
         var moved = false
         val longPress = Runnable {
-            if (!moved && state == State.IDLE) openSettings()
+            if (!moved && state == Dictator.State.IDLE) openSettings()
         }
         view.setOnTouchListener { v, e ->
             when (e.actionMasked) {
@@ -145,7 +127,7 @@ class DictiaService : AccessibilityService() {
                         Prefs.saveBubblePosition(this, params.x, params.y)
                     } else if (e.eventTime - e.downTime < ViewConfiguration.getLongPressTimeout()) {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        onTap()
+                        dictator.toggle()
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> main.removeCallbacks(longPress)
@@ -154,7 +136,7 @@ class DictiaService : AccessibilityService() {
         }
         windowManager.addView(view, params)
         bubble = view
-        setState(State.IDLE)
+        onState(Dictator.State.IDLE)
     }
 
     /** Affiche ou cache la bulle ; cachée, elle laisse passer les touchers. */
@@ -171,100 +153,20 @@ class DictiaService : AccessibilityService() {
         windowManager.updateViewLayout(view, params)
     }
 
-    private fun setState(newState: State) {
-        state = newState
-        bubble?.mode = when (newState) {
-            State.IDLE -> BubbleView.Mode.IDLE
-            State.RECORDING -> BubbleView.Mode.LISTENING
-            State.PROCESSING -> BubbleView.Mode.THINKING
+    override fun onState(state: Dictator.State) {
+        bubble?.mode = when (state) {
+            Dictator.State.IDLE -> BubbleView.Mode.IDLE
+            Dictator.State.RECORDING -> BubbleView.Mode.LISTENING
+            Dictator.State.PROCESSING -> BubbleView.Mode.THINKING
         }
-        if (newState == State.IDLE) refreshVisibility.run()
+        if (state == Dictator.State.IDLE) refreshVisibility.run()
     }
 
-    // --- Dictée ------------------------------------------------------------
+    override fun onText(text: String) = insert(text)
 
-    private fun onTap() {
-        when (state) {
-            State.IDLE -> startDictation()
-            State.RECORDING -> finishDictation()
-            State.PROCESSING -> Unit
-        }
-    }
-
-    private fun startDictation() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            toast("Autorisez le micro dans l'application Dictia.")
-            openSettings()
-            return
-        }
-        val prefs = Prefs.load(this)
-        if (prefs.apiKey.isBlank()) {
-            toast("Ajoutez votre clé API dans l'application Dictia.")
-            openSettings()
-            return
-        }
-        val vocab = Prefs.loadVocab(this)
-        // Temps réel : la connexion s'ouvre pendant que l'utilisateur parle.
-        val live = if (prefs.realtime) {
-            runCatching { RealtimeSession(prefs, vocab).also { it.start() } }.getOrNull()
-        } else {
-            null
-        }
-        session = live
-        rate = live?.rate ?: Audio.RATE
-        Dictation.begin(rate, live?.let { it::append })
-        setState(State.RECORDING)
-        try {
-            startForegroundService(Intent(this, MicService::class.java))
-        } catch (e: Exception) {
-            // Service de premier plan refusé : enregistrement direct.
-            Dictation.startRecorder()
-        }
-        if (live == null) worker.execute { Transcriber(prefs, vocab).warmUp() }
-    }
-
-    private fun finishDictation() {
-        setState(State.PROCESSING)
-        val pcm = Dictation.end()
-        stopService(Intent(this, MicService::class.java))
-        val prefs = Prefs.load(this)
-        val vocab = Prefs.loadVocab(this)
-        val live = session
-        val rate = rate
-        session = null
-        worker.execute {
-            val result = runCatching {
-                val text = live?.let { finishLive(it, prefs) } ?: Audio.trimSilence(pcm, rate)?.let {
-                    Transcriber(prefs, vocab).transcribe(Audio.wav(it, rate))
-                }
-                text?.trim()?.takeUnless { it.isEmpty() || vocab.isPromptEcho(it) }
-            }
-            main.post {
-                setState(State.IDLE)
-                result.onSuccess { text ->
-                    if (text == null) {
-                        toast("Aucune parole détectée.")
-                    } else {
-                        val short = TextTools.stripShortPunctuation(text, prefs.shortTextWords)
-                        insert(vocab.apply(short))
-                    }
-                }.onFailure {
-                    Prefs.setProblem(this, "Transcription : ${it.message}")
-                    toast("Erreur : ${it.message}")
-                }
-            }
-        }
-    }
-
-    /** Texte du mode temps réel, ou null pour repasser en mode standard. */
-    private fun finishLive(live: RealtimeSession, prefs: Prefs): String? = try {
-        live.finish()
-    } catch (e: Exception) {
-        live.cancel()
-        val cause = (e as? java.util.concurrent.ExecutionException)?.cause ?: e
-        Prefs.setProblem(this, "Temps réel (${prefs.realtimeModel}) : ${cause.message}")
-        main.post { toast("Temps réel indisponible : envoi classique. Détail dans l'application.") }
-        null
+    override fun onMessage(message: String, settings: Boolean) {
+        toast(message)
+        if (settings) openSettings()
     }
 
     // --- Frappe du texte ---------------------------------------------------

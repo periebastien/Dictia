@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Dictia</string>
     <string name="a11y_description">Affiche la bulle de dictée Dictia par-dessus vos applications et écrit le texte dicté dans le champ où se trouve le curseur. Dictia ne lit rien d\'autre.</string>
+    <string name="keyboard_name">Clavier Dictia</string>
+    <string name="keyboard_subtype">Français (AZERTY)</string>
 </resources>

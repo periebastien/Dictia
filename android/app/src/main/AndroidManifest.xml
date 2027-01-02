@@ -38,6 +38,20 @@
                 android:resource="@xml/accessibility" />
         </service>
 
+        <!-- Clavier Dictia (AZERTY + micro), jamais désactivé par Android. -->
+        <service
+            android:name=".DictiaKeyboard"
+            android:exported="true"
+            android:label="@string/keyboard_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+
         <!-- Garde l'accès au micro pendant la dictée (notification « Dictia écoute »). -->
         <service
             android:name=".MicService"

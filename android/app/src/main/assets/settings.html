@@ -85,6 +85,12 @@ nav button.on{color:var(--accent)}
           <span class="state ok" id="bubble-ok">Active ✓</span>
           <button class="btn" id="bubble-btn" data-action="accessibility">Activer</button>
         </div>
+        <div class="row">
+          <div class="lbl"><div>Clavier Dictia</div><div>AZERTY avec le micro en haut : jamais désactivé. Appui long sur la barre d'espace pour changer de clavier.</div></div>
+          <span class="state ok" id="keyboard-ok">Choisi ✓</span>
+          <button class="btn" id="keyboard-on" data-action="keyboard_settings">Activer</button>
+          <button class="btn" id="keyboard-pick" data-action="keyboard_pick">Choisir</button>
+        </div>
       </div>
       <p class="hint" id="restricted" style="margin-top:8px">Interrupteur grisé ? Ouvrez les <button class="link" data-action="app_settings">infos de l'application</button>, menu ⋮ › « Autoriser les paramètres restreints ».</p>
     </div>
@@ -226,8 +232,11 @@ window.onState = function (s) {
   $('mic-btn').style.display = s.mic ? 'none' : '';
   $('bubble-ok').style.display = s.bubble ? '' : 'none';
   $('bubble-btn').style.display = s.bubble ? 'none' : '';
-  $('restricted').style.display = s.bubble ? 'none' : '';
-  const ready = s.mic && s.bubble && s.keyHint[s.provider];
+  $('restricted').style.display = s.bubble || s.keyboard ? 'none' : '';
+  $('keyboard-ok').style.display = s.keyboardCurrent ? '' : 'none';
+  $('keyboard-on').style.display = s.keyboard ? 'none' : '';
+  $('keyboard-pick').style.display = s.keyboard && !s.keyboardCurrent ? '' : 'none';
+  const ready = s.mic && (s.bubble || s.keyboard) && s.keyHint[s.provider];
   $('pill-text').textContent = ready ? 'Prête' : 'À configurer';
   $('pill-dot').style.background = ready ? 'var(--ok)' : 'var(--accent)';
 

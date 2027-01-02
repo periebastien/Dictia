@@ -41,14 +41,23 @@ object TextTools {
         }
         val before = existing.substring(0, a)
         val after = existing.substring(b)
+        val piece = spaced(before.lastOrNull(), after.firstOrNull(), insert)
+        return Merged(before + piece + after, before.length + piece.length)
+    }
+
+    /**
+     * `insert` précédé ou suivi d'une espace quand il serait collé à un mot
+     * voisin (`before` : caractère avant le curseur, `after` : caractère après).
+     */
+    fun spaced(before: Char?, after: Char?, insert: String): String {
         var piece = insert
         val first = piece.firstOrNull()
-        if (before.isNotEmpty() && !before.last().isWhitespace() && first != null && first.isLetterOrDigit()) {
+        if (before != null && !before.isWhitespace() && first != null && first.isLetterOrDigit()) {
             piece = " $piece"
         }
-        if (after.isNotEmpty() && after.first().isLetterOrDigit()) {
+        if (after != null && after.isLetterOrDigit()) {
             piece = "$piece "
         }
-        return Merged(before + piece + after, before.length + piece.length)
+        return piece
     }
 }
